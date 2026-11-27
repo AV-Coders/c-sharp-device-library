@@ -10,7 +10,38 @@ on:
     branches: [ "main" ]
 
 jobs:
-  build:
+  test:
+
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [ net8.0, net10.0 ]
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+          8.0.x
+          10.0.x
+
+    - name: Restore dependencies
+      id: restore
+      run: dotnet restore
+
+    - name: Build
+      id: build
+      run: dotnet build --no-restore -f ${{ matrix.framework }}
+
+    - name: Test
+      id: test
+      run: dotnet test --no-build -f ${{ matrix.framework }} --verbosity normal
+
+  pack:
 
     runs-on: ubuntu-latest
 
@@ -31,27 +62,39 @@ jobs:
           8.0.x
           10.0.x
 
+    - name: Pack NuGet packages
+      id: pack
+      run: dotnet pack "C Sharp Device Library.sln" --output ./package /p:Version=${{ steps.version.outputs.version }} --configuration Release
+
+    - name: Upload packages
+      uses: actions/upload-artifact@v7
+      with:
+        name: packages
+        path: ./package
+        retention-days: 1
+
+  publish:
+
+    needs: [ test, pack ]
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Download packages
+      uses: actions/download-artifact@v8
+      with:
+        name: packages
+        path: ./package
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.0.x
+
     - name: Setup Github Packages
       env:
         # Passed via the environment so the secret never appears in the shell command line (S7636).
         FEED_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: dotnet nuget add source --username ant-car --password "$FEED_TOKEN" --store-password-in-clear-text --name github "https://nuget.pkg.github.com/AV-Coders/index.json"
-
-    - name: Restore dependencies
-      id: restore
-      run: dotnet restore
-
-    - name: Build
-      id: build
-      run: dotnet build --no-restore
-
-    - name: Test
-      id: test
-      run: dotnet test --no-build --verbosity normal
-
-    - name: Pack NuGet packages
-      id: pack
-      run: dotnet pack "C Sharp Device Library.sln" --output ./package /p:Version=${{ steps.version.outputs.version }} --configuration Release
 
     - name: Publish to GitHub Packages
       id: publish
@@ -59,11 +102,16 @@ jobs:
         FEED_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: dotnet nuget push ./package/*.nupkg --api-key "$FEED_TOKEN" --source "github" --skip-duplicate
 
+  notify:
+
+    needs: [ test, pack, publish ]
+    if: failure()
+    runs-on: ubuntu-latest
+
+    steps:
     - name: Notify on Error
       uses: skitionek/notify-microsoft-teams@216b8b28967e7e89b0b64b81dc94aeae90e642ab # v1.3.0
-      if: failure()
       with:
         webhook_url: ${{ secrets.MSTEAMS_WEBHOOK }}
         needs: ${{ toJson(needs) }}
-        job: ${{ toJson(job) }}
-        steps: ${{ toJson(steps) }}
+        job: '{"status": "failure"}'
