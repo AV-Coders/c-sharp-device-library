@@ -212,12 +212,39 @@ public class CiscoRoomOs : Conference
     public CiscoRoomOs(CommunicationClient communicationClient, CiscoRoomOsDeviceInfo deviceInfo, string instanceId = "", 
       PeripheralType peripheralType = PeripheralType.ControlSystem) : base(communicationClient)
     {
+      ArgumentNullException.ThrowIfNull(deviceInfo);
+      ArgumentNullException.ThrowIfNull(instanceId);
+      ValidateUnquotedToken(instanceId, nameof(instanceId), allowEmpty: true);
+      ValidateQuotedField(deviceInfo.Name, nameof(deviceInfo.Name));
+      ValidateQuotedField(deviceInfo.SoftwareInfo, nameof(deviceInfo.SoftwareInfo));
+      ValidateQuotedField(deviceInfo.HardwareInfo, nameof(deviceInfo.HardwareInfo));
+      ValidateQuotedField(deviceInfo.SerialNumber, nameof(deviceInfo.SerialNumber));
+
       _moduleIdentifier = $"AV-Coders-RoomOS-Module{instanceId}";
 
       _deviceInfo = deviceInfo;
       _peripheralType = peripheralType;
       CommunicationClient.ResponseHandlers += HandleResponse;
     }
+
+    private static void ValidateUnquotedToken(string value, string paramName, bool allowEmpty = false)
+    {
+      if (!allowEmpty && string.IsNullOrEmpty(value))
+        throw new ArgumentException("Value cannot be null or empty.", paramName);
+      if (value.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c is '"' or '\'' or '\\'))
+        throw new ArgumentException("Value contains characters that are not permitted in RoomOS CLI tokens.", paramName);
+    }
+
+    private static void ValidateQuotedField(string? value, string paramName)
+    {
+      if (value == null)
+        throw new ArgumentNullException(paramName);
+      if (value.Any(char.IsControl))
+        throw new ArgumentException("Value cannot contain control characters.", paramName);
+    }
+
+    private static string EscapeQuotedValue(string value) =>
+      value.Replace("\\", "\\\\").Replace("\"", "\\\"");
 
     private void Reinitialise()
     {
@@ -227,7 +254,7 @@ public class CiscoRoomOs : Conference
         try
         {
           SendCommand(
-            $"xCommand Peripherals Connect ID: {_moduleIdentifier} Type: {_peripheralType.ToString()} Name: \"{_deviceInfo.Name}\" SoftwareInfo: \"{_deviceInfo.SoftwareInfo}\" HardwareInfo: \"{_deviceInfo.HardwareInfo}\" SerialNumber: \"{_deviceInfo.SerialNumber}\"");
+            $"xCommand Peripherals Connect ID: {_moduleIdentifier} Type: {_peripheralType.ToString()} Name: \"{EscapeQuotedValue(_deviceInfo.Name)}\" SoftwareInfo: \"{EscapeQuotedValue(_deviceInfo.SoftwareInfo)}\" HardwareInfo: \"{EscapeQuotedValue(_deviceInfo.HardwareInfo)}\" SerialNumber: \"{EscapeQuotedValue(_deviceInfo.SerialNumber)}\"");
           SendCommand("xFeedback register /Status/Standby");
           SendCommand("xFeedback register /Status/Conference/DoNotDisturb");
           SendCommand("xFeedback register /Status/Call");
@@ -268,6 +295,8 @@ public class CiscoRoomOs : Conference
 
     private void SendCommand(string command)
     {
+      if (command.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0)
+        throw new ArgumentException("RoomOS CLI commands cannot contain line breaks or null characters.", nameof(command));
       try
       {
         CommunicationClient.Send(command + "\r\n");
@@ -294,9 +323,19 @@ public class CiscoRoomOs : Conference
 
     private void SendCallCommand(string commandString) => SendCommand($"xCommand Call {commandString}");
 
-    public override void SendDtmf(char number) => SendCallCommand($"DTMFSend DTMFString: {number}");
+    public override void SendDtmf(char number)
+    {
+      if (number is not ((>= '0' and <= '9') or '*' or '#' or (>= 'A' and <= 'D') or (>= 'a' and <= 'd')))
+        throw new ArgumentOutOfRangeException(nameof(number), "DTMF tone must be 0-9, *, #, or A-D.");
+      SendCallCommand($"DTMFSend DTMFString: {char.ToUpperInvariant(number)}");
+    }
 
-    public override void Dial(string number) => SendCommand($"xCommand Dial Number: {number}");
+    public override void Dial(string number)
+    {
+      ArgumentException.ThrowIfNullOrWhiteSpace(number);
+      ValidateUnquotedToken(number, nameof(number));
+      SendCommand($"xCommand Dial Number: {number}");
+    }
 
     public void Answer(int callId) => SendCallCommand($"Accept CallId: {callId}");
 

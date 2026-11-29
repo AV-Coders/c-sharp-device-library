@@ -555,6 +555,18 @@ public class ExtronDtpCpxxTest
     }
 
     [Theory]
+    [InlineData("Hplg00")]
+    [InlineData("Hplg01C")]
+    [InlineData("Hplg01\x1b1*1!")]
+    [InlineData("Hplg01*2")]
+    public void HandleResponse_IgnoresHotplugEventWithInvalidSuffix(string eventResponse)
+    {
+        _mockClient.Invocations.Clear();
+        _mockClient.Object.ResponseHandlers!.Invoke(eventResponse);
+        _mockClient.Verify(x => x.Send(It.IsAny<string>()), Times.Never);
+    }
+
+    [Theory]
     [InlineData("HdcpI01*2", 0, ConnectionState.Connected, HdcpStatus.NotSupported)]
     [InlineData("HdcpI02*1", 1, ConnectionState.Connected, HdcpStatus.Active)]
     [InlineData("HdcpI03*2", 2, ConnectionState.Connected, HdcpStatus.NotSupported)]

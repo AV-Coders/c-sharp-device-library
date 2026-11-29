@@ -110,7 +110,7 @@ public class AutomateVxTest
 
         _mockClient.Verify(x => x.Post(
             It.Is<Uri>(uri => uri.ToString() == "/api/GoToScenario"),
-            "{\"id\": \"7\"}",
+            "{\"id\":\"7\"}",
             "application/json"));
     }
 
@@ -206,8 +206,27 @@ public class AutomateVxTest
 
         _automateVx.SetLayout(1);
 
-        _mockClient.Verify(x => x.Post(It.Is<Uri>(uri => uri.ToString() == "/api/ChangeLayout"), "{\"id\": \"B\"}",
+        _mockClient.Verify(x => x.Post(It.Is<Uri>(uri => uri.ToString() == "/api/ChangeLayout"), "{\"id\":\"B\"}",
             "application/json"), Times.Once);
+    }
+
+    [Fact]
+    public void SetLayout_WithSpecialCharactersInLayoutId_EscapesJsonSafely()
+    {
+        Respond("/api/GetLayouts",
+            "{\"status\": \"OK\", \"layouts\": [{\"id\": \"A\\\",\\\"extra\\\":true\", \"name\": \"Escaped\"}]}");
+
+        string? postedBody = null;
+        _mockClient.Setup(x => x.Post(It.Is<Uri>(uri => uri.ToString() == "/api/ChangeLayout"), It.IsAny<string>(), "application/json"))
+            .Callback<Uri, string, string>((_, body, _) => postedBody = body)
+            .Returns(Task.CompletedTask);
+
+        _automateVx.SetLayout(0);
+
+        Assert.NotNull(postedBody);
+        using var parsed = System.Text.Json.JsonDocument.Parse(postedBody);
+        Assert.Equal("A\",\"extra\":true", parsed.RootElement.GetProperty("id").GetString());
+        Assert.False(parsed.RootElement.TryGetProperty("extra", out _));
     }
 
     [Fact]
@@ -227,7 +246,7 @@ public class AutomateVxTest
 
         _automateVx.SetScenario(0);
 
-        _mockClient.Verify(x => x.Post(It.Is<Uri>(uri => uri.ToString() == "/api/GoToScenario"), "{\"id\": \"1\"}",
+        _mockClient.Verify(x => x.Post(It.Is<Uri>(uri => uri.ToString() == "/api/GoToScenario"), "{\"id\":\"1\"}",
             "application/json"), Times.Once);
     }
 }

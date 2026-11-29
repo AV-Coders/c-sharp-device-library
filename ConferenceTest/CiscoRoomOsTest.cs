@@ -1189,6 +1189,83 @@ public class CiscoRoomOsTest
         $"*s Peripherals ConnectedDevice {id} Type: {type}",
         $"*s Peripherals ConnectedDevice {id} UpgradeStatus: None"
     ];
+
+    [Theory]
+    [InlineData("sip:user@example.com")]
+    [InlineData("+61300000000")]
+    public void Dial_WithValidNumber_SendsCommand(string number)
+    {
+        _codec.Dial(number);
+
+        _mockClient.Verify(x => x.Send($"xCommand Dial Number: {number}\r\n"), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("1234\r\nxCommand Standby Activate")]
+    [InlineData("1234\nxCommand Standby Activate")]
+    [InlineData("1234 Protocol: Sip")]
+    [InlineData("1234\"extra")]
+    public void Dial_WithUnsafeCharacters_ThrowsAndSendsNothing(string number)
+    {
+        Assert.Throws<ArgumentException>(() => _codec.Dial(number));
+        _mockClient.Verify(x => x.Send(It.IsAny<string>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData('5', '5')]
+    [InlineData('*', '*')]
+    [InlineData('#', '#')]
+    [InlineData('a', 'A')]
+    public void SendDtmf_WithValidTone_SendsCommand(char tone, char expected)
+    {
+        _codec.SendDtmf(tone);
+
+        _mockClient.Verify(x => x.Send($"xCommand Call DTMFSend DTMFString: {expected}\r\n"), Times.Once);
+    }
+
+    [Theory]
+    [InlineData('\r')]
+    [InlineData('\n')]
+    [InlineData(' ')]
+    [InlineData('Z')]
+    public void SendDtmf_WithInvalidTone_ThrowsAndSendsNothing(char tone)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => _codec.SendDtmf(tone));
+        _mockClient.Verify(x => x.Send(It.IsAny<string>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("bad id")]
+    [InlineData("bad\nid")]
+    [InlineData("bad\"id")]
+    public void Constructor_WithInvalidInstanceId_Throws(string instanceId)
+    {
+        var info = new CiscoRoomOsDeviceInfo("Test", "1.0", "HW", "SN1");
+        Assert.Throws<ArgumentException>(() => new CiscoRoomOs(_mockClient.Object, info, instanceId));
+    }
+
+    [Fact]
+    public void Constructor_WithControlCharsInDeviceInfo_Throws()
+    {
+        var info = new CiscoRoomOsDeviceInfo("Test\r\nxCommand", "1.0", "HW", "SN1");
+        Assert.Throws<ArgumentException>(() => new CiscoRoomOs(_mockClient.Object, info));
+    }
+
+    [Fact]
+    public void Reinitialise_EscapesQuotesAndBackslashesInDeviceInfo()
+    {
+        var client = TestFactory.CreateTcpClient();
+        var info = new CiscoRoomOsDeviceInfo("Room \"A\"", "1.0\\beta", "HW", "SN1");
+        _ = new CiscoRoomOs(client.Object, info);
+
+        client.Object.ResponseHandlers!.Invoke("*r Login successful\n");
+
+        var connectCommand = (string)client.Invocations[0].Arguments[0];
+        Assert.Contains("Name: \"Room \\\"A\\\"\"", connectCommand);
+        Assert.Contains("SoftwareInfo: \"1.0\\\\beta\"", connectCommand);
+    }
 }
 
 [Collection(LoggerFactoryCollection.Name)]

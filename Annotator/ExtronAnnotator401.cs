@@ -54,6 +54,7 @@ public class ExtronAnnotator401 : AnnotatorBase
     internal ExtronAnnotator401(CommunicationClient client, string name, string fileprefix, Annotator401Outputs annotationOutputs, Annotator401Outputs cursorOutputs, TimeProvider? timeProvider)
         : base(name, client)
     {
+        ValidatePathSegment(fileprefix, nameof(fileprefix), allowSpaces: false);
         _fileprefix = fileprefix;
         _annotationOutputs = annotationOutputs;
         _cursorOutputs = cursorOutputs;
@@ -63,6 +64,29 @@ public class ExtronAnnotator401 : AnnotatorBase
         CommunicationClient.ConnectionStateHandlers += HandleConnectionState;
         CommunicationClient.ResponseHandlers += HandleResponse;
         HandleConnectionState(CommunicationClient.ConnectionState);
+    }
+
+    private static void ValidatePathSegment(string value, string paramName, bool allowSpaces)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, paramName);
+        if (value is "." or ".." || value.Contains("..", StringComparison.Ordinal))
+            throw new ArgumentException("Path segment cannot contain directory traversal sequences.", paramName);
+        if (!value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' || (allowSpaces && c == ' ')))
+            throw new ArgumentException("Value contains characters that are not permitted in Extron SIS file paths.", paramName);
+    }
+
+    private static string NormaliseShareFolderPath(string folderPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(folderPath);
+        if (folderPath.Contains('\\') || folderPath.Any(char.IsControl))
+            throw new ArgumentException("Folder path cannot contain backslashes or control characters.", nameof(folderPath));
+        var trimmed = folderPath.Trim('/');
+        if (string.IsNullOrWhiteSpace(trimmed))
+            throw new ArgumentException("Folder path cannot be empty.", nameof(folderPath));
+        var segments = trimmed.Split('/');
+        foreach (var segment in segments)
+            ValidatePathSegment(segment, nameof(folderPath), allowSpaces: true);
+        return trimmed;
     }
 
     private void HandleResponse(string response)
@@ -188,7 +212,8 @@ public class ExtronAnnotator401 : AnnotatorBase
     public override void SaveToInternalMemory() => SendCommand("W0*/graphics/MF|");
     public override void SaveToUsb() => SendCommand($"W1*/graphics/{_fileprefix}-{DateTime.Now:yyyy-MM-dd-HH-mm-ss}.pngMF|");
     
-    public override void SaveToNetworkShare(string folderPath) => SendCommand($"W0*/shares/{folderPath.Trim('/')}/{_fileprefix}-{DateTime.Now:yyyy-MM-dd-HH-mm-ss}.pngMF|");
+    public override void SaveToNetworkShare(string folderPath) =>
+        SendCommand($"W0*/shares/{NormaliseShareFolderPath(folderPath)}/{_fileprefix}-{DateTime.Now:yyyy-MM-dd-HH-mm-ss}.pngMF|");
     public override void Save() => SendCommand("W9MF|");
 
     public override void SetTool(DrawingTool tool) => WrapAndSendCommand($"{ToolCodes[tool]}DRAW");

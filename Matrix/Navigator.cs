@@ -488,12 +488,29 @@ public class Navigator : VideoMatrix
 
     internal void SendCommandToDevice(string deviceId, string command, bool toAnsweringEndpoint)
     {
+        ValidateTunnelDeviceId(deviceId);
+        ValidateTunnelCommand(command);
         var forwarded = new ForwardedCommand(deviceId, command, Interlocked.Increment(ref _forwardsSent), toAnsweringEndpoint);
         if (_forwarded.Add(forwarded) is { } dropped)
             using (PushProperties())
                 LogWarning("Dropped {Command}: more than {Max} commands awaiting a reply", Printable(dropped.Command),
                     SentCommandTracker<ForwardedCommand>.MaxCommands);
         CommunicationClient.Send($"{{{deviceId}:{command}}}\r");
+    }
+
+    private static void ValidateTunnelDeviceId(string deviceId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
+        if (deviceId.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c is '{' or '}' or ':'))
+            throw new ArgumentException("NAVigator device ID cannot contain tunnel delimiters, whitespace, or control characters.", nameof(deviceId));
+    }
+
+    private static void ValidateTunnelCommand(string command)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(command);
+        var body = command.EndsWith('\r') ? command.AsSpan(0, command.Length - 1) : command.AsSpan();
+        if (body.IndexOfAny("{}\r\n\0") >= 0)
+            throw new ArgumentException("NAVigator tunnel command cannot contain braces, line breaks, or null characters.", nameof(command));
     }
 
     private static string Printable(ForwardedCommand command) => $"{{{command.DeviceId}:{ExtronSis.Printable(command.Command)}}}";

@@ -469,6 +469,37 @@ public class CiscoRoomOsPhonebookParserTest
         Assert.Null(exception);
         Assert.Empty(_parser.PhoneBook.Items);
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Corporate\nxCommand Standby Activate")]
+    [InlineData("Corporate Limit: 1")]
+    public void Constructor_WithInvalidPhonebookType_Throws(string phonebookType)
+    {
+        Assert.Throws<ArgumentException>(() => new CiscoRoomOsPhonebookParser(_mockClient.Object, phonebookType));
+    }
+
+    [Theory]
+    [InlineData("c_1\tExtra")]
+    [InlineData("c_1\"Quote")]
+    [InlineData("c_1\\Slash")]
+    public void PhonebookFolder_WithInvalidFolderId_IsIgnoredAndNotQueried(string badFolderId)
+    {
+        Receive(new List<string>
+        {
+            ResultHeader,
+            "*r PhonebookSearchResult ResultInfo Offset: 0",
+            "*r PhonebookSearchResult ResultInfo Limit: 300",
+            "*r PhonebookSearchResult ResultInfo TotalRows: 1",
+            "*r PhonebookSearchResult Folder 1 Name: \"Bad Folder\"",
+            $"*r PhonebookSearchResult Folder 1 LocalId: \"l_1\"",
+            $"*r PhonebookSearchResult Folder 1 FolderId: \"{badFolderId}\"",
+            "** end"
+        });
+
+        Assert.Empty(_parser.PhoneBook.Items);
+        _mockClient.Verify(x => x.Send(It.Is<string>(s => s.Contains("FolderId:"))), Times.Never);
+    }
 }
 
 [Collection(LoggerFactoryCollection.Name)]

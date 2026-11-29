@@ -222,6 +222,22 @@ public class ExtronSharelinkProTest : IDisposable
         _mockClient.Object.ResponseHandlers!.Invoke("UserChg");
         _mockClient.Verify(x => x.Send(UserStatus));
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("123\r1boot")]
+    [InlineData("123*1SHAR")]
+    [InlineData("123\x1b1boot")]
+    public void UserCommand_WithInvalidConnectionId_ThrowsAndSendsNothing(string badConnectionId)
+    {
+        var badUser = new ExtronSharelinkUser(badConnectionId, "", "", "", false, "", "");
+        Assert.Throws<ArgumentException>(() => _sharelink.DisconnectUser(badUser));
+        Assert.Throws<ArgumentException>(() => _sharelink.ApproveConnectionRequest(badUser));
+        Assert.Throws<ArgumentException>(() => _sharelink.DenyConnectionRequest(badUser));
+        Assert.Throws<ArgumentException>(() => _sharelink.ApproveShareRequest(badUser));
+        Assert.Throws<ArgumentException>(() => _sharelink.DenyShareRequest(badUser));
+        _mockClient.Verify(x => x.Send(It.IsAny<string>()), Times.Never);
+    }
 }
 
 [Collection(LoggerFactoryCollection.Name)]
@@ -259,6 +275,7 @@ public class ExtronSharelinkProLogTest : IDisposable
     [Theory]
     [InlineData("SharL421380106*Ac-16*1963993098*22F76,airplay,screen*1\n")]
     [InlineData("SharL421380106*Ac-16*1963993098*22F76,airplay,screen*7*0*0*10000*10000*0*622338880*Ac-16\n")]
+    [InlineData("SharL421\r1boot*Ac-16*1963993098*22F76,airplay,screen*1*0*0*10000*10000*0*622338880*Ac-16\n")]
     public void HandleResponse_WithAnUnusableUserReply_LogsAndIgnoresIt(string response)
     {
         _mockClient.Object.ResponseHandlers!.Invoke(response);

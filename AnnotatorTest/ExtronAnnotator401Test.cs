@@ -373,6 +373,37 @@ public class ExtronAnnotator401Test
         fileHandler.Verify(x => x.Invoke(It.IsAny<string>()), Times.Never);
         Assert.Null(_annotator.CurrentTool);
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("..")]
+    [InlineData("a/b")]
+    [InlineData("bad|cmd")]
+    [InlineData("bad\rcmd")]
+    [InlineData("bad\x1bcmd")]
+    public void Constructor_WithInvalidFilePrefix_Throws(string filePrefix)
+    {
+        Assert.Throws<ArgumentException>(() =>
+            new ExtronAnnotator401(_mockClient.Object, "Test annotator", filePrefix, Annotator401Outputs.All,
+                Annotator401Outputs.All, _time));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("../outside")]
+    [InlineData("Server/../outside")]
+    [InlineData("Server/..")]
+    [InlineData("Server\\images")]
+    [InlineData("Server/images|W9MF|")]
+    [InlineData("Server/images\r1boot")]
+    [InlineData("Server/images\x1b1boot")]
+    [InlineData("Server//images")]
+    public void SaveToNetworkShare_WithInvalidFolderPath_ThrowsAndSendsNothing(string folderPath)
+    {
+        Assert.Throws<ArgumentException>(() => _annotator.SaveToNetworkShare(folderPath));
+        _mockClient.Verify(x => x.Send(It.IsAny<string>()), Times.Never);
+    }
 }
 
 [Collection(LoggerFactoryCollection.Name)]

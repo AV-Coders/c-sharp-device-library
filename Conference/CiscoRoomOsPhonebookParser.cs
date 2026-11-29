@@ -50,6 +50,8 @@ public sealed class CiscoRoomOsPhonebookParser : PhonebookParserBase
     public CiscoRoomOsPhonebookParser(CommunicationClient communicationClient, string phonebookType = "Corporate") :
         base(phonebookType, communicationClient)
     {
+        if (string.IsNullOrWhiteSpace(phonebookType) || !phonebookType.All(char.IsAsciiLetterOrDigit))
+            throw new ArgumentException("Phonebook type must contain only ASCII letters and digits.", nameof(phonebookType));
         _phonebookType = phonebookType;
         PhoneBook = new CiscoRoomOsPhonebookFolder("Top Level", string.Empty, string.Empty, []);
 
@@ -58,6 +60,10 @@ public sealed class CiscoRoomOsPhonebookParser : PhonebookParserBase
         if (communicationClient.ConnectionState == ConnectionState.Connected)
             RequestPhonebook();
     }
+
+    private static bool IsValidFolderId(string folderId) =>
+        !string.IsNullOrEmpty(folderId) &&
+        !folderId.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c is '"' or '\'' or '\\');
 
     public override void RequestPhonebook()
     {
@@ -339,7 +345,17 @@ public sealed class CiscoRoomOsPhonebookParser : PhonebookParserBase
         if (_currentInjestfolder == null)
             PhoneBook.ContentsFetched = true;
 
-        CiscoRoomOsPhonebookFolder? unFetchedFolder = FindUnFetchedFolder(PhoneBook.Items);
+        CiscoRoomOsPhonebookFolder? unFetchedFolder;
+        while ((unFetchedFolder = FindUnFetchedFolder(PhoneBook.Items)) != null)
+        {
+            if (IsValidFolderId(unFetchedFolder.FolderId))
+                break;
+
+            using (PushProperties())
+                LogWarning("Skipping phonebook folder {FolderName} with invalid FolderId", unFetchedFolder.Name);
+            unFetchedFolder.ContentsFetched = true;
+        }
+
         if (unFetchedFolder == null)
         {
             CompleteLoad();
@@ -475,9 +491,16 @@ public sealed class CiscoRoomOsPhonebookParser : PhonebookParserBase
                 if (_currentInjestfolder == null)
                     SendNextSearch(
                         $"xCommand Phonebook Search PhonebookType: {_phonebookType} Offset:{nextOffset} Limit: {SearchLimit}\n");
-                else
+                else if (IsValidFolderId(_currentInjestfolder.FolderId))
                     SendNextSearch(
                         $"xCommand Phonebook Search PhonebookType: {_phonebookType} Offset:{nextOffset} FolderId: {_currentInjestfolder.FolderId} Limit: {SearchLimit}\n");
+                else
+                {
+                    using (PushProperties())
+                        LogWarning("Skipping pagination for phonebook folder {FolderName} with invalid FolderId", _currentInjestfolder.Name);
+                    _currentInjestfolder.ContentsFetched = true;
+                    RequestNextPhoneBookFolder();
+                }
             }
         }
     }
@@ -495,13 +518,23 @@ public sealed class CiscoRoomOsPhonebookParser : PhonebookParserBase
             {
                 if (folderData.TryGetValue("Name:", out var name))
                 {
-                    AddFolder(new CiscoRoomOsPhonebookFolder(
-                        name,
-                        folderData.GetValueOrDefault("FolderId:", string.Empty),
-                        folderData.GetValueOrDefault("LocalId:", string.Empty),
-                        []));
+                    var folderId = folderData.GetValueOrDefault("FolderId:", string.Empty);
+                    if (!string.IsNullOrEmpty(folderId) && !IsValidFolderId(folderId))
+                    {
+                        using (PushProperties())
+                            LogWarning("Ignoring phonebook folder {FolderName} with invalid FolderId", name);
+                        complete = true;
+                    }
+                    else
+                    {
+                        AddFolder(new CiscoRoomOsPhonebookFolder(
+                            name,
+                            folderId,
+                            folderData.GetValueOrDefault("LocalId:", string.Empty),
+                            []));
 
-                    complete = folderData.ContainsKey("FolderId:") && folderData.ContainsKey("LocalId:");
+                        complete = folderData.ContainsKey("FolderId:") && folderData.ContainsKey("LocalId:");
+                    }
                 }
             }
             else if (_injestContacts.TryGetValue(row, out var contactData))

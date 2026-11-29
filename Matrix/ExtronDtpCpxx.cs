@@ -209,12 +209,13 @@ public partial class ExtronDtpCpxx : ExtronDtpCpBase
     {
         var output = response[4..].TrimEnd();
         var digits = string.Concat(output.TakeWhile(char.IsDigit));
-        if (!int.TryParse(digits, out var number))
+        var suffix = output[digits.Length..];
+        if (!int.TryParse(digits, out var number) || number <= 0 || suffix is not ("" or "A" or "B"))
         {
             LogWarning("Ignoring the hotplug event {Response} as it doesn't name an output", response);
             return;
         }
-        Send(new ExtronSisCommand($"{EscapeHeader}O{number}{output[digits.Length..]}HDCP\r", OutputHdcpReplyStart));
+        Send(new ExtronSisCommand($"{EscapeHeader}O{number}{suffix}HDCP\r", OutputHdcpReplyStart));
     }
 
     private void HandleBanner(string banner)

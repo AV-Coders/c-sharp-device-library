@@ -839,6 +839,34 @@ public class NavigatorTest
         Receive("Rprt*Inventory*I*0");
         Assert.Null(OngoingIssue("unregistered:0001i"));
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("10.1.3.1}1*1!")]
+    [InlineData("10.1.3.1{bad")]
+    [InlineData("10.1.3.1:I")]
+    [InlineData("10.1.3.1\rI")]
+    [InlineData("10.1.3.1\nI")]
+    [InlineData("10.1.3.1\x1bI")]
+    [InlineData("10.1.3.1 extra")]
+    public void SendCommandToDevice_WithInvalidDeviceId_ThrowsAndSendsNothing(string deviceId)
+    {
+        Assert.Throws<ArgumentException>(() => _navigator.SendCommandToDevice(deviceId, "I"));
+        _mockSshClient.Verify(x => x.Send(It.IsAny<string>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("I}1*1!")]
+    [InlineData("{I")]
+    [InlineData("I\n1*1!")]
+    [InlineData("I\r1*1!")]
+    [InlineData("I\0extra")]
+    public void SendCommandToDevice_WithInvalidCommand_ThrowsAndSendsNothing(string command)
+    {
+        Assert.Throws<ArgumentException>(() => _navigator.SendCommandToDevice("10.1.3.212", command));
+        _mockSshClient.Verify(x => x.Send(It.IsAny<string>()), Times.Never);
+    }
 }
 
 [Collection(LoggerFactoryCollection.Name)]

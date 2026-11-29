@@ -313,7 +313,7 @@ public class AutomateVX : DeviceBase
                 return;
             }
             LogInformation("Setting Layout to {layoutId}", _layouts[layoutId].Name);
-            Post(_changeLayoutUri, $"{{\"id\": \"{_layouts[layoutId].Id}\"}}", () => SetLayout(layoutId));
+            Post(_changeLayoutUri, JsonSerializer.Serialize(new { id = _layouts[layoutId].Id }), () => SetLayout(layoutId));
         }
     }
 
@@ -337,7 +337,7 @@ public class AutomateVX : DeviceBase
                 return;
             }
             LogInformation("Setting Scenario to {scenarioName}", _scenarios[scenarioId].Name);
-            Post(_goToScenarioUri, $"{{\"id\": \"{_scenarios[scenarioId].Id}\"}}", () => SetScenario(scenarioId));
+            Post(_goToScenarioUri, JsonSerializer.Serialize(new { id = _scenarios[scenarioId].Id.ToString() }), () => SetScenario(scenarioId));
         }
     }
 
@@ -346,7 +346,7 @@ public class AutomateVX : DeviceBase
         using (PushProperties("SetScenarioById"))
         {
             LogInformation("Setting Scenario to id {scenarioId}", id);
-            Post(_goToScenarioUri, $"{{\"id\": \"{id}\"}}", () => SetScenarioById(id));
+            Post(_goToScenarioUri, JsonSerializer.Serialize(new { id = id.ToString() }), () => SetScenarioById(id));
         }
     }
 

@@ -91,10 +91,10 @@ public class ExtronSharelinkPro : DeviceBase, IDisposable
         
             string userInfo = response.StartsWith("SharL") ? response.Substring(5) : response;
             var parts = userInfo.Split('*');
-            if (parts.Length < UserFieldCount || parts[4] is not ("0" or "1"))
+            if (parts.Length < UserFieldCount || parts[4] is not ("0" or "1") || !IsValidConnectionId(parts[0]))
             {
                 using (PushProperties())
-                    LogWarning("Ignoring the user reply {Response}, it needs {FieldCount} fields and an approval of 0 or 1",
+                    LogWarning("Ignoring the user reply {Response}, it needs {FieldCount} fields, an alphanumeric connection ID, and an approval of 0 or 1",
                         response, UserFieldCount);
                 return;
             }
@@ -169,29 +169,40 @@ public class ExtronSharelinkPro : DeviceBase, IDisposable
 
     public override void PowerOff() { }
 
+    private static bool IsValidConnectionId(string? connectionId) =>
+        !string.IsNullOrEmpty(connectionId) && connectionId.All(char.IsAsciiLetterOrDigit);
+
+    private static string ValidateConnectionId(ExtronSharelinkUser user)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        if (!IsValidConnectionId(user.ConnectionId))
+            throw new ArgumentException("ShareLink connection ID must contain only ASCII letters and digits.", nameof(user));
+        return user.ConnectionId;
+    }
+
     public void DisconnectUser(ExtronSharelinkUser user)
     {
-        WrapAndSendCommand($"D{user.ConnectionId}SHAR");
+        WrapAndSendCommand($"D{ValidateConnectionId(user)}SHAR");
     }
 
     public void ApproveConnectionRequest(ExtronSharelinkUser user)
     {
-        WrapAndSendCommand($"C{user.ConnectionId}*1SHAR");
+        WrapAndSendCommand($"C{ValidateConnectionId(user)}*1SHAR");
     }
 
     public void DenyConnectionRequest(ExtronSharelinkUser user)
     {
-        WrapAndSendCommand($"C{user.ConnectionId}*0SHAR");
+        WrapAndSendCommand($"C{ValidateConnectionId(user)}*0SHAR");
     }
 
     public void ApproveShareRequest(ExtronSharelinkUser user)
     {
-        WrapAndSendCommand($"R{user.ConnectionId}*1SHAR");
+        WrapAndSendCommand($"R{ValidateConnectionId(user)}*1SHAR");
     }
 
     public void DenyShareRequest(ExtronSharelinkUser user)
     {
-        WrapAndSendCommand($"R{user.ConnectionId}*0SHAR");
+        WrapAndSendCommand($"R{ValidateConnectionId(user)}*0SHAR");
     }
 
     public void Dispose()
