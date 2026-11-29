@@ -49,7 +49,7 @@ jobs:
     - name: Compute package version
       id: version
       run: |
-        VERSION="$(date +'%Y.%m').${{ github.run_number }}-beta"
+        VERSION="$(date +'%Y.%m').${GITHUB_RUN_NUMBER}-beta"
         echo "Building version $VERSION"
         echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -64,7 +64,9 @@ jobs:
 
     - name: Pack NuGet packages
       id: pack
-      run: dotnet pack "C Sharp Device Library.sln" --output ./package /p:Version=${{ steps.version.outputs.version }} --configuration Release
+      env:
+        PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+      run: dotnet pack "C Sharp Device Library.sln" --output ./package "/p:Version=$PACKAGE_VERSION" --configuration Release
 
     - name: Upload packages
       uses: actions/upload-artifact@v7

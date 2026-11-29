@@ -6,29 +6,30 @@ name: Release to nuget.org
 on:
   workflow_dispatch:
 
-permissions:
-  contents: write
-  actions: read
-  packages: read
-  id-token: write
+permissions: {}
 
 jobs:
   release:
 
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      packages: read
+      id-token: write
 
     steps:
     - name: Require main and a passing dotnet.yml run for this commit
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+        if [ "$GITHUB_REF" != "refs/heads/main" ]; then
           echo "Releases only run from main — blocking the release."
           exit 1
         fi
-        RESULT=$(gh api --method GET "repos/${{ github.repository }}/actions/workflows/dotnet.yml/runs" -f "head_sha=${{ github.sha }}" -f per_page=1 --jq '.workflow_runs[0].conclusion // "missing"')
+        RESULT=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/dotnet.yml/runs" -f "head_sha=$GITHUB_SHA" -f per_page=1 --jq '.workflow_runs[0].conclusion // "missing"')
         if [ "$RESULT" != "success" ]; then
-          echo "dotnet.yml for ${{ github.sha }} is '$RESULT' — blocking the release."
+          echo "dotnet.yml for $GITHUB_SHA is '$RESULT' — blocking the release."
           exit 1
         fi
 
@@ -37,7 +38,7 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        RUNS=$(gh api --method GET "repos/${{ github.repository }}/actions/workflows/release.yml/runs" -f "created=>=$(date +'%Y-%m-01')" --jq '.total_count')
+        RUNS=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs" -f "created=>=$(date +'%Y-%m-01')" --jq '.total_count')
         VERSION="$(date +'%Y.%-m').${RUNS}"
         echo "Building version $VERSION"
         echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -61,7 +62,9 @@ jobs:
     # the Release configuration with the release version; do not repeat CI tests.
     - name: Pack NuGet packages
       id: pack
-      run: dotnet pack "C Sharp Device Library.sln" --output ./package /p:Version=${{ steps.version.outputs.version }} --configuration Release
+      env:
+        PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+      run: dotnet pack "C Sharp Device Library.sln" --output ./package "/p:Version=$PACKAGE_VERSION" --configuration Release
 
     - name: NuGet login
       uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
@@ -79,13 +82,21 @@ jobs:
       id: tag
       env:
         GH_TOKEN: ${{ github.token }}
-      run: gh release create "${{ steps.version.outputs.version }}" --target "${{ github.sha }}" --title "${{ steps.version.outputs.version }}" --generate-notes ./package/*.nupkg
+        PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+      run: gh release create "$PACKAGE_VERSION" --target "$GITHUB_SHA" --title "$PACKAGE_VERSION" --generate-notes ./package/*.nupkg
 
+  # Run Teams failure notifications in an isolated job with no token permissions so
+  # release step outputs (including NUGET_API_KEY from NuGet/login) are never serialized
+  # into third-party action inputs or webhook payloads.
+  notify:
+    needs: [release]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
     - name: Notify on Error
       uses: skitionek/notify-microsoft-teams@216b8b28967e7e89b0b64b81dc94aeae90e642ab # v1.3.0
-      if: failure()
       with:
         webhook_url: ${{ secrets.MSTEAMS_WEBHOOK }}
         needs: ${{ toJson(needs) }}
-        job: ${{ toJson(job) }}
-        steps: ${{ toJson(steps) }}
+        job: '{"status": "failure"}'
