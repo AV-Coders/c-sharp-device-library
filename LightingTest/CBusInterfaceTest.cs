@@ -68,6 +68,13 @@ public class CBusInterfaceTest
     private Issue? OngoingIssue(string key) => _interface.GetOngoingIssues().SingleOrDefault(issue => issue.Key == key);
 
     [Fact]
+    public void CommunicationClient_IsTheSerialClient()
+    {
+        Assert.Same(_mockClient.Object, _interface.CommunicationClient);
+        Assert.Same(_mockClient.Object, ((IHasCommunicationClient)_interface).CommunicationClient);
+    }
+
+    [Fact]
     public void SendPointToMultipointPayload_SendsUppercaseHexWithConfirmationAndNoChecksum()
     {
         _interface.SendPointToMultipointPayload(0x38, [0x79, 0x19]);

@@ -48,11 +48,15 @@ public class CBusLight : Light
     private int _rampDirection;
     private DateTimeOffset _rampStartTime;
 
+    private readonly bool _supportsBrightness;
+
+    public override bool SupportsBrightness => _supportsBrightness;
+
     public IntHandler? LevelChangeHandlers;
 
     public CBusLight(string name, CBusSerialInterface @interface, byte group, CBusRampTime defaultRampTime,
         byte unit = 0, byte channel = 0, byte application = CBusSerialInterface.LightingApplication,
-        TimeProvider? timeProvider = null) : base(name)
+        TimeProvider? timeProvider = null, bool supportsBrightness = true) : base(name, @interface.CommunicationClient)
     {
         _application = application;
         _group = group;
@@ -61,6 +65,7 @@ public class CBusLight : Light
         _defaultRampTime = defaultRampTime;
         _interface = @interface;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _supportsBrightness = supportsBrightness;
         _interface.GroupMessageHandlers += HandleGroupMessage;
         _interface.ChannelLevelHandlers += HandleChannelLevel;
     }

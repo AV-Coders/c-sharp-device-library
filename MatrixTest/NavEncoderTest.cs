@@ -44,6 +44,15 @@ public class NavEncoderTest
         .Invoke(encoder, [CancellationToken.None])!;
 
     [Fact]
+    public void CommunicationClient_IsTheTunnelToTheEncodersAddress()
+    {
+        var tunnel = Assert.IsType<NavigatorTunnel>(((IHasCommunicationClient)_navEncoder).CommunicationClient);
+
+        Assert.Same(_navEncoder.CommunicationClient, tunnel);
+        Assert.Equal("1.1.1.1", tunnel.Host);
+    }
+
+    [Fact]
     public async Task Poll_SendsTheDeviceQueriesThroughTheNavigator()
     {
         var sshClient = new TestSshClient();

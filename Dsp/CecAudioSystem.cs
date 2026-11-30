@@ -4,7 +4,7 @@ using AVCoders.Core;
 namespace AVCoders.Dsp;
 
 /// <summary>A CEC audio system (soundbar or AVR at logical address 5) as one <see cref="VolumeControl"/>, driven by volume and mute key presses; not a <see cref="Dsp"/>.</summary>
-public class CecAudioSystem : VolumeControl, IDevice, IDisposable
+public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDisposable
 {
     public const byte LogicalAddressAudioSystem = 0x05;
     public const byte LogicalAddressPlayback1 = 0x04;
@@ -64,6 +64,7 @@ public class CecAudioSystem : VolumeControl, IDevice, IDisposable
     public event Action<PowerState>? OnDesiredPowerStateChanged;
     public event Action<CommunicationState>? OnCommunicationStateChanged;
     public readonly CommunicationClient CommunicationClient;
+    CommunicationClient IHasCommunicationClient.CommunicationClient => CommunicationClient;
     protected const string CommunicationIssueKey = "communication";
     private PowerState _powerState = PowerState.Unknown;
     private PowerState _desiredPowerState = PowerState.Unknown;

@@ -20,6 +20,12 @@ public class SvsiEncoderTest
     }
 
     [Fact]
+    public void CommunicationClient_IsTheTcpClient()
+    {
+        Assert.Same(_mockClient.Object, ((IHasCommunicationClient)_svsiEncoder).CommunicationClient);
+    }
+
+    [Fact]
     public void ResponseHandler_ProcessesNetworkData()
     {
         _mockClient.Object.ResponseHandlers!.Invoke(_sampleNetworkStatusResponse);

@@ -8,14 +8,21 @@ public abstract class Motor : DeviceBase
     private readonly Action _powerOffAction;
     protected readonly int MoveSeconds;
     protected Guid CurrentMoveId;
-    protected RelayAction CurrentMoveAction = RelayAction.None;
+    public RelayAction CurrentMoveAction { get; protected set; } = RelayAction.None;
+    private readonly TimeProvider _timeProvider;
     private CancellationTokenSource _cancellationTokenSource = new ();
 
     protected Motor(string name, RelayAction powerOnAction, int moveSeconds, CommunicationClient? communicationClient = null) 
+        : this(name, powerOnAction, moveSeconds, communicationClient, null)
+    {
+    }
+
+    internal Motor(string name, RelayAction powerOnAction, int moveSeconds, CommunicationClient? communicationClient, TimeProvider? timeProvider)
         : base(name, communicationClient ?? CommunicationClient.None)
     {
         MoveSeconds = moveSeconds;
         CurrentMoveId = Guid.Empty;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _powerOnAction = powerOnAction == RelayAction.Raise ? Raise : Lower;
         _powerOffAction = powerOnAction == RelayAction.Raise ? Lower : Raise;
     }
@@ -28,21 +35,37 @@ public abstract class Motor : DeviceBase
 
     protected void CreateMoveTimer(Guid moveId, Action? completeAction = null)
     {
-        using (PushProperties("CreateMoveTimer"))
+        var cancellation = new CancellationTokenSource();
+        var previous = Interlocked.Exchange(ref _cancellationTokenSource, cancellation);
+        previous.Cancel();
+        previous.Dispose();
+        _ = EndTheMove(moveId, completeAction, cancellation.Token);
+    }
+
+    private async Task EndTheMove(Guid moveId, Action? completeAction, CancellationToken token)
+    {
+        try
         {
-            _cancellationTokenSource.Cancel();
-            _cancellationTokenSource.Dispose();
-            _cancellationTokenSource = new CancellationTokenSource();
-            new Task(() =>
-                {
-                    Task.Delay(TimeSpan.FromSeconds(MoveSeconds), _cancellationTokenSource.Token)
-                        .Wait(_cancellationTokenSource.Token);
-                    LogVerbose("Move timer event, move id {MoveId}, current move: {CurrentMoveId}", moveId, CurrentMoveId);
-                    CurrentMoveId = Guid.Empty;
-                    CurrentMoveAction = RelayAction.None;
-                    completeAction?.Invoke();
-                }
-            ).Start();
+            await Task.Delay(TimeSpan.FromSeconds(MoveSeconds), _timeProvider, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        using (PushProperties())
+        {
+            LogVerbose("Move timer event, move id {MoveId}, current move: {CurrentMoveId}", moveId, CurrentMoveId);
+            CurrentMoveId = Guid.Empty;
+            CurrentMoveAction = RelayAction.None;
+            try
+            {
+                completeAction?.Invoke();
+            }
+            catch (Exception e)
+            {
+                LogException(e, "The action at the end of the move failed");
+            }
         }
     }
 

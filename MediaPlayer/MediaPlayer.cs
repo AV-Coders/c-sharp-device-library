@@ -6,18 +6,31 @@ public abstract class MediaPlayer : DeviceBase
 {
     public MediaStateHandler? MediaStateHandlers;
     public TransportStateHandler? TransportStateHandlers;
+    public TransportStateHandler? DesiredTransportStateHandlers;
     protected int Volume = 0;
     protected MuteState AudioMute = MuteState.Unknown;
     protected MuteState VideoMute = MuteState.Unknown;
     private MediaState _mediaState = MediaState.Unknown;
     private TransportState _transportState = TransportState.Unknown;
+    private TransportState _desiredTransportState = TransportState.Unknown;
 
     protected MediaPlayer(string name, CommunicationClient comms) 
         : base(name, comms)
     {
     }
 
-    public TransportState DesiredTransportState { get; protected set; } = TransportState.Unknown;
+    public TransportState DesiredTransportState
+    {
+        get => _desiredTransportState;
+        protected set
+        {
+            if (value == _desiredTransportState)
+                return;
+            _desiredTransportState = value;
+            DesiredTransportStateHandlers?.Invoke(value);
+            AddEvent(EventType.Transport, $"Desired transport state is now {value}");
+        }
+    }
 
     public MediaState MediaState
     {

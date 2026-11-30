@@ -12,7 +12,12 @@ public class BondGroup : Motor
     private readonly BondBridge _bridge;
 
     public BondGroup(string name, string groupId, RelayAction powerOnAction, int moveSeconds, BondBridge bridge) 
-        : base(name, powerOnAction, moveSeconds, bridge.Comms)
+        : this(name, groupId, powerOnAction, moveSeconds, bridge, null)
+    {
+    }
+
+    internal BondGroup(string name, string groupId, RelayAction powerOnAction, int moveSeconds, BondBridge bridge, TimeProvider? timeProvider)
+        : base(name, powerOnAction, moveSeconds, bridge.Comms, timeProvider)
     {
         _deviceId = groupId;
         _bridge = bridge;
@@ -21,16 +26,21 @@ public class BondGroup : Motor
     public override void Raise()
     {
         _ = TrackAction(nameof(Raise), _bridge.OpenGroup(_deviceId));
+        CurrentMoveAction = RelayAction.Raise;
+        CreateMoveTimer(Guid.NewGuid());
     }
 
     public override void Lower()
     {
         _ = TrackAction(nameof(Lower), _bridge.CloseGroup(_deviceId));
+        CurrentMoveAction = RelayAction.Lower;
+        CreateMoveTimer(Guid.NewGuid());
     }
 
     public override void Stop()
     {
         _ = TrackAction(nameof(Stop), _bridge.StopGroup(_deviceId));
+        CurrentMoveAction = RelayAction.None;
     }
 
     private async Task TrackAction(string command, Task<BondActionResult> action)
@@ -65,7 +75,12 @@ public class BondDevice : Motor
     private readonly BondBridge _bridge;
 
     public BondDevice(string name, string deviceId, RelayAction powerOnAction, int moveSeconds, BondBridge bridge) 
-        : base(name, powerOnAction, moveSeconds, bridge.Comms)
+        : this(name, deviceId, powerOnAction, moveSeconds, bridge, null)
+    {
+    }
+
+    internal BondDevice(string name, string deviceId, RelayAction powerOnAction, int moveSeconds, BondBridge bridge, TimeProvider? timeProvider)
+        : base(name, powerOnAction, moveSeconds, bridge.Comms, timeProvider)
     {
         _deviceId = deviceId;
         _bridge = bridge;
@@ -74,16 +89,21 @@ public class BondDevice : Motor
     public override void Raise()
     {
         _ = TrackAction(nameof(Raise), _bridge.OpenDevice(_deviceId));
+        CurrentMoveAction = RelayAction.Raise;
+        CreateMoveTimer(Guid.NewGuid());
     }
 
     public override void Lower()
     {
         _ = TrackAction(nameof(Lower), _bridge.CloseDevice(_deviceId));
+        CurrentMoveAction = RelayAction.Lower;
+        CreateMoveTimer(Guid.NewGuid());
     }
 
     public override void Stop()
     {
         _ = TrackAction(nameof(Stop), _bridge.StopDevice(_deviceId));
+        CurrentMoveAction = RelayAction.None;
     }
 
     private async Task TrackAction(string command, Task<BondActionResult> action)

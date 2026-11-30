@@ -1,11 +1,14 @@
 using System.Net;
 using AVCoders.Core;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 
 namespace AVCoders.Motor.Tests;
 
 public class GrandviewTest
 {
+    private const int MoveSeconds = 30;
+    private static readonly TimeSpan MoveTime = TimeSpan.FromSeconds(MoveSeconds);
     private readonly Mock<RestComms> _mockClient = new("host", (ushort)80, "RestClient");
     private readonly Grandview _screen;
 
@@ -15,9 +18,52 @@ public class GrandviewTest
     }
 
     [Fact]
+    public async Task Raise_ReturnsToNoneOnceTheMoveTimeHasPassed()
+    {
+        var time = new FakeTimeProvider();
+        var motor = new Grandview("Screen", _mockClient.Object, RelayAction.Lower, MoveSeconds, time);
+
+        motor.Raise();
+        await Task.Run(() => time.Advance(MoveTime - TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.Raise, motor.CurrentMoveAction);
+
+        await Task.Run(() => time.Advance(TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.None, motor.CurrentMoveAction);
+    }
+
+    [Fact]
+    public async Task LowerBeforeTheRaiseHasEnded_StaysOnLowerUntilTheLowerHasEnded()
+    {
+        var time = new FakeTimeProvider();
+        var motor = new Grandview("Screen", _mockClient.Object, RelayAction.Lower, MoveSeconds, time);
+
+        motor.Raise();
+        await Task.Run(() => time.Advance(MoveTime / 2));
+        motor.Lower();
+        await Task.Run(() => time.Advance(MoveTime - TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.Lower, motor.CurrentMoveAction);
+
+        await Task.Run(() => time.Advance(TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.None, motor.CurrentMoveAction);
+    }
+
+    [Fact]
     public void CommunicationClient_IsTheRestClient()
     {
         Assert.Same(_mockClient.Object, _screen.CommunicationClient);
+    }
+
+    [Fact]
+    public void RaiseLowerAndStop_SetTheCurrentMoveAction()
+    {
+        _screen.Raise();
+        Assert.Equal(RelayAction.Raise, _screen.CurrentMoveAction);
+
+        _screen.Lower();
+        Assert.Equal(RelayAction.Lower, _screen.CurrentMoveAction);
+
+        _screen.Stop();
+        Assert.Equal(RelayAction.None, _screen.CurrentMoveAction);
     }
 
     [Fact]

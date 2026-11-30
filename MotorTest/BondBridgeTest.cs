@@ -1,12 +1,15 @@
 using System.Net;
 using AVCoders.Core;
 using AVCoders.Core.Tests;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 
 namespace AVCoders.Motor.Tests;
 
 public class BondBridgeTest
 {
+    private const int MoveSeconds = 30;
+    private static readonly TimeSpan MoveTime = TimeSpan.FromSeconds(MoveSeconds);
     private const string ActionContent = "{}";
     private const string ActionContentType = "application/json";
     private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(5);
@@ -225,6 +228,92 @@ public class BondBridgeTest
     {
         Assert.Same(_mockClient.Object, _blind.CommunicationClient);
         Assert.Same(_mockClient.Object, _group.CommunicationClient);
+    }
+
+    [Fact]
+    public void BondDevice_RaiseLowerAndStop_SetTheCurrentMoveAction()
+    {
+        _blind.Raise();
+        Assert.Equal(RelayAction.Raise, _blind.CurrentMoveAction);
+
+        _blind.Lower();
+        Assert.Equal(RelayAction.Lower, _blind.CurrentMoveAction);
+
+        _blind.Stop();
+        Assert.Equal(RelayAction.None, _blind.CurrentMoveAction);
+    }
+
+    [Fact]
+    public void BondGroup_RaiseLowerAndStop_SetTheCurrentMoveAction()
+    {
+        _group.Raise();
+        Assert.Equal(RelayAction.Raise, _group.CurrentMoveAction);
+
+        _group.Lower();
+        Assert.Equal(RelayAction.Lower, _group.CurrentMoveAction);
+
+        _group.Stop();
+        Assert.Equal(RelayAction.None, _group.CurrentMoveAction);
+    }
+
+    [Fact]
+    public async Task BondDevice_Raise_ReturnsToNoneOnceTheMoveTimeHasPassed()
+    {
+        var time = new FakeTimeProvider();
+        var motor = new BondDevice("Blind", "abc", RelayAction.Lower, MoveSeconds, _bridge, time);
+
+        motor.Raise();
+        await Task.Run(() => time.Advance(MoveTime - TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.Raise, motor.CurrentMoveAction);
+
+        await Task.Run(() => time.Advance(TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.None, motor.CurrentMoveAction);
+    }
+
+    [Fact]
+    public async Task BondDevice_LowerBeforeTheRaiseHasEnded_StaysOnLowerUntilTheLowerHasEnded()
+    {
+        var time = new FakeTimeProvider();
+        var motor = new BondDevice("Blind", "abc", RelayAction.Lower, MoveSeconds, _bridge, time);
+
+        motor.Raise();
+        await Task.Run(() => time.Advance(MoveTime / 2));
+        motor.Lower();
+        await Task.Run(() => time.Advance(MoveTime - TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.Lower, motor.CurrentMoveAction);
+
+        await Task.Run(() => time.Advance(TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.None, motor.CurrentMoveAction);
+    }
+
+    [Fact]
+    public async Task BondGroup_Raise_ReturnsToNoneOnceTheMoveTimeHasPassed()
+    {
+        var time = new FakeTimeProvider();
+        var motor = new BondGroup("Blinds", "xyz", RelayAction.Lower, MoveSeconds, _bridge, time);
+
+        motor.Raise();
+        await Task.Run(() => time.Advance(MoveTime - TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.Raise, motor.CurrentMoveAction);
+
+        await Task.Run(() => time.Advance(TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.None, motor.CurrentMoveAction);
+    }
+
+    [Fact]
+    public async Task BondGroup_LowerBeforeTheRaiseHasEnded_StaysOnLowerUntilTheLowerHasEnded()
+    {
+        var time = new FakeTimeProvider();
+        var motor = new BondGroup("Blinds", "xyz", RelayAction.Lower, MoveSeconds, _bridge, time);
+
+        motor.Raise();
+        await Task.Run(() => time.Advance(MoveTime / 2));
+        motor.Lower();
+        await Task.Run(() => time.Advance(MoveTime - TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.Lower, motor.CurrentMoveAction);
+
+        await Task.Run(() => time.Advance(TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.None, motor.CurrentMoveAction);
     }
 
     [Fact]

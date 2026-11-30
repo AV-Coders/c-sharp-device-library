@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging;
 
 namespace AVCoders.Core.Tests;
 
@@ -151,5 +152,98 @@ public class LogBaseRegistryTest : IDisposable
         {
             LogBaseRegistry.SetIssueLimits(50);
         }
+    }
+
+    [Fact]
+    public void RegisteredAndDeregistered_FireForInstanceLifecycle()
+    {
+        var registered = new ConcurrentQueue<LogBase>();
+        var deregistered = new ConcurrentQueue<LogBase>();
+        EventHandler<LogBase> onReg = (_, inst) => registered.Enqueue(inst);
+        EventHandler<LogBase> onDereg = (_, inst) => deregistered.Enqueue(inst);
+        LogBaseRegistry.Registered += onReg;
+        LogBaseRegistry.Deregistered += onDereg;
+        TestLogBase instance;
+        try
+        {
+            instance = new TestLogBase("LifecycleTest");
+            LogBaseRegistry.Deregister(instance);
+            LogBaseRegistry.Deregister(instance);
+        }
+        finally
+        {
+            LogBaseRegistry.Registered -= onReg;
+            LogBaseRegistry.Deregistered -= onDereg;
+        }
+
+        Assert.Contains(registered, x => ReferenceEquals(x, instance));
+        Assert.Single(deregistered, x => ReferenceEquals(x, instance));
+    }
+}
+
+[Collection(LoggerFactoryCollection.Name)]
+public class LogBaseRegistryLogTest
+{
+    private class TestLogBase(string name) : LogBase(name)
+    {
+        public void Ongoing(string key, string message) => RaiseOngoingIssue(key, message);
+    }
+
+    [Fact]
+    public void Registered_ASubscriberThatThrows_IsLoggedAndTheConstructorAndOtherSubscribersCarryOn()
+    {
+        var logs = new ScopeCapturingLoggerFactory();
+        var original = LogBase.LoggerFactory;
+        var registered = new ConcurrentQueue<LogBase>();
+        EventHandler<LogBase> onRegThrows = (_, _) => throw new InvalidOperationException("Subscriber failed");
+        EventHandler<LogBase> onReg = (_, inst) => registered.Enqueue(inst);
+        LogBase.LoggerFactory = logs;
+        LogBaseRegistry.Registered += onRegThrows;
+        LogBaseRegistry.Registered += onReg;
+        TestLogBase instance;
+        try
+        {
+            instance = new TestLogBase("ThrowingSubscriberTest");
+        }
+        finally
+        {
+            LogBaseRegistry.Registered -= onRegThrows;
+            LogBaseRegistry.Registered -= onReg;
+            LogBase.LoggerFactory = original;
+        }
+        LogBaseRegistry.Deregister(instance);
+
+        Assert.Contains(registered, x => ReferenceEquals(x, instance));
+        Assert.Contains(logs.Logs, log => log.Level == LogLevel.Error
+            && log.Message == "A LogBaseRegistry.Registered handler threw an exception for ThrowingSubscriberTest");
+    }
+
+    [Fact]
+    public void OngoingIssuesChanged_ASubscriberThatThrows_IsLoggedAndTheOthersStillRun()
+    {
+        var instance = new TestLogBase("ThrowingIssuesSubscriberTest");
+        var logs = new ScopeCapturingLoggerFactory();
+        var original = LogBase.LoggerFactory;
+        var firings = new ConcurrentQueue<object?>();
+        EventHandler<OngoingIssuesChangedEventArgs> throws = (_, _) => throw new InvalidOperationException("Subscriber failed");
+        EventHandler<OngoingIssuesChangedEventArgs> handler = (sender, _) => firings.Enqueue(sender);
+        LogBase.LoggerFactory = logs;
+        LogBaseRegistry.OngoingIssuesChanged += throws;
+        LogBaseRegistry.OngoingIssuesChanged += handler;
+        try
+        {
+            instance.Ongoing("communication", "Comms error");
+        }
+        finally
+        {
+            LogBaseRegistry.OngoingIssuesChanged -= throws;
+            LogBaseRegistry.OngoingIssuesChanged -= handler;
+            LogBase.LoggerFactory = original;
+        }
+        LogBaseRegistry.Deregister(instance);
+
+        Assert.Contains(firings, sender => ReferenceEquals(sender, instance));
+        Assert.Contains(logs.Logs, log => log.Level == LogLevel.Error
+            && log.Message == "A LogBaseRegistry.OngoingIssuesChanged handler threw an exception for ThrowingIssuesSubscriberTest");
     }
 }

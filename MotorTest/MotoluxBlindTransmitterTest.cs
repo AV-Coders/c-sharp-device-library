@@ -1,11 +1,14 @@
 ﻿using AVCoders.Core;
 using AVCoders.Core.Tests;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 
 namespace AVCoders.Motor.Tests;
 
 public class MotoluxBlindTransmitterTest
 {
+    private const int MoveSeconds = 30;
+    private static readonly TimeSpan MoveTime = TimeSpan.FromSeconds(MoveSeconds);
     private readonly Mock<SerialClient> _mockClient = TestFactory.CreateSerialClient();
     private readonly MotoluxBlindTransmitter _device;
 
@@ -15,9 +18,52 @@ public class MotoluxBlindTransmitterTest
     }
 
     [Fact]
+    public async Task Raise_ReturnsToNoneOnceTheMoveTimeHasPassed()
+    {
+        var time = new FakeTimeProvider();
+        var motor = new MotoluxBlindTransmitter("Blind", '\u0002', '\u0010', RelayAction.Lower, MoveSeconds, _mockClient.Object, time);
+
+        motor.Raise();
+        await Task.Run(() => time.Advance(MoveTime - TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.Raise, motor.CurrentMoveAction);
+
+        await Task.Run(() => time.Advance(TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.None, motor.CurrentMoveAction);
+    }
+
+    [Fact]
+    public async Task LowerBeforeTheRaiseHasEnded_StaysOnLowerUntilTheLowerHasEnded()
+    {
+        var time = new FakeTimeProvider();
+        var motor = new MotoluxBlindTransmitter("Blind", '\u0002', '\u0010', RelayAction.Lower, MoveSeconds, _mockClient.Object, time);
+
+        motor.Raise();
+        await Task.Run(() => time.Advance(MoveTime / 2));
+        motor.Lower();
+        await Task.Run(() => time.Advance(MoveTime - TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.Lower, motor.CurrentMoveAction);
+
+        await Task.Run(() => time.Advance(TimeSpan.FromTicks(1)));
+        Assert.Equal(RelayAction.None, motor.CurrentMoveAction);
+    }
+
+    [Fact]
     public void CommunicationClient_IsTheSerialClient()
     {
         Assert.Same(_mockClient.Object, _device.CommunicationClient);
+    }
+
+    [Fact]
+    public void RaiseLowerAndStop_SetTheCurrentMoveAction()
+    {
+        _device.Raise();
+        Assert.Equal(RelayAction.Raise, _device.CurrentMoveAction);
+
+        _device.Lower();
+        Assert.Equal(RelayAction.Lower, _device.CurrentMoveAction);
+
+        _device.Stop();
+        Assert.Equal(RelayAction.None, _device.CurrentMoveAction);
     }
 
     [Fact]

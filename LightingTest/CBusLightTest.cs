@@ -28,6 +28,38 @@ public class CBusLightTest
 
     private void Confirm() => Receive("r.");
 
+    private class TestClient() : CommunicationClient("Test", "10.0.0.1", 4999, CommandStringFormat.Ascii)
+    {
+        public override void Send(string message) { }
+
+        public override void Send(byte[] bytes) { }
+
+        public void Disconnect()
+        {
+            DesiredConnectionState = ConnectionState.Disconnected;
+            ConnectionState = ConnectionState.Disconnected;
+        }
+    }
+
+    [Fact]
+    public void CommunicationClient_IsTheInterfacesClient()
+    {
+        Assert.Same(_mockClient.Object, _light.CommunicationClient);
+        Assert.Same(_mockClient.Object, ((IHasCommunicationClient)_light).CommunicationClient);
+    }
+
+    [Fact]
+    public void RequestedDisconnect_LeavesTheCommunicationStateAlone()
+    {
+        var client = new TestClient();
+        var light = new CBusLight("Test Light", new CBusSerialInterface(client, _time), 0x19, CBusRampTime.EightSeconds, timeProvider: _time);
+
+        client.Disconnect();
+
+        Assert.Equal(CommunicationState.Unknown, light.CommunicationState);
+        Assert.DoesNotContain(light.Events, e => e.Type == EventType.DriverState);
+    }
+
     [Fact]
     public void PowerOn_SendsTheCommandAndSetsFullLevel()
     {

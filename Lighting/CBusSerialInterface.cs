@@ -31,7 +31,7 @@ public delegate void CBusGroupMessageHandler(CBusGroupMessage message);
 
 public delegate void CBusChannelLevelHandler(CBusChannelLevel channelLevel);
 
-public class CBusSerialInterface : LogBase
+public class CBusSerialInterface : LogBase, IHasCommunicationClient
 {
     public const byte LightingApplication = 0x38;
     public const byte SceneApplication = 0xCA;
@@ -164,6 +164,8 @@ public class CBusSerialInterface : LogBase
         _timeProvider = timeProvider ?? TimeProvider.System;
         _comms.ResponseByteHandlers += HandleResponse;
     }
+
+    public CommunicationClient CommunicationClient => _comms;
 
     public int QueuedCommands
     {

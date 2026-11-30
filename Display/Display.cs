@@ -4,10 +4,11 @@ namespace AVCoders.Display;
 
 public delegate void InputHandler(Input input);
 
-public abstract class Display : VolumeControl, IDevice
+public abstract class Display : VolumeControl, IDevice, ICommunicationDevice
 {
     public IReadOnlyList<Input> SupportedInputs { get; private set; }
     public readonly CommunicationClient CommunicationClient;
+    CommunicationClient IHasCommunicationClient.CommunicationClient => CommunicationClient;
     public readonly CommandStringFormat CommandStringFormat;
     private Input _input = Input.Unknown;
     private Input _desiredInput = Input.Unknown;

@@ -178,8 +178,8 @@ registry is the dashboard view: `LogBaseRegistry.GetOngoingIssues()` returns eve
 issue across every instance (as `SourcedIssue` pairs), and
 `LogBaseRegistry.OngoingIssuesChanged` fires — with the aggregate snapshot and the
 originating instance as sender — whenever any instance's ongoing set changes
-(momentary-only changes are skipped). Registry subscribers must handle their own
-exceptions; the registry swallows them. The registry also fans out maintenance calls
+(momentary-only changes are skipped). A registry subscriber that throws is logged at Error
+and the other subscribers still run. The registry also fans out maintenance calls
 (`ClearEvents`, `ClearErrors`, `SetEventLimits`, `SetErrorLimits`, `SetIssueLimits`).
 
 Registration roots the instance for the life of the process, which matches how drivers are

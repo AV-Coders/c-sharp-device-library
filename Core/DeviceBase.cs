@@ -1,6 +1,6 @@
 namespace AVCoders.Core;
 
-public abstract class DeviceBase : LogBase, IDevice
+public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
 {
     public CommunicationStateHandler? CommunicationStateHandlers;
     public PowerStateHandler? PowerStateHandlers;
@@ -10,6 +10,7 @@ public abstract class DeviceBase : LogBase, IDevice
     public event Action<CommunicationState>? OnCommunicationStateChanged;
 
     public readonly CommunicationClient CommunicationClient;
+    CommunicationClient IHasCommunicationClient.CommunicationClient => CommunicationClient;
     protected const string PowerStateIssueKey = "power-state";
     protected const string CommunicationIssueKey = "communication";
 

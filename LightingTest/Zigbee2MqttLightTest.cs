@@ -23,6 +23,13 @@ public class Zigbee2MqttLightTest
         typeof(CommunicationClient).GetField("_connectionState", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(mock.Object, state);
 
+    private static void RequestDisconnect(Mock<MqttClient> mock)
+    {
+        typeof(CommunicationClient).GetField("_desiredConnectionState", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(mock.Object, ConnectionState.Disconnected);
+        mock.Object.ConnectionStateHandlers!.Invoke(ConnectionState.Disconnected);
+    }
+
     [Fact]
     public void Connected_RequestsTheStateAndBrightness()
     {
@@ -81,6 +88,32 @@ public class Zigbee2MqttLightTest
         Assert.Equal(CommunicationState.Unknown, _light.CommunicationState);
 
         _valueChangeHandler!.Invoke("{\"state\":\"ON\",\"brightness\":128}");
+
+        Assert.Equal(CommunicationState.Okay, _light.CommunicationState);
+    }
+
+    [Fact]
+    public void CommunicationClient_IsTheMqttClient()
+    {
+        Assert.Same(_mockClient.Object, _light.CommunicationClient);
+        Assert.Same(_mockClient.Object, ((IHasCommunicationClient)_light).CommunicationClient);
+    }
+
+    [Fact]
+    public void SupportsBrightness_IsTrueUnlessTurnedOff()
+    {
+        var fan = new Zigbee2MqttLight("Bathroom Fan", "fan", _mockClient.Object, supportsBrightness: false);
+
+        Assert.True(_light.SupportsBrightness);
+        Assert.False(fan.SupportsBrightness);
+    }
+
+    [Fact]
+    public void RequestedDisconnect_LeavesTheCommunicationStateAlone()
+    {
+        _valueChangeHandler!.Invoke("{\"state\":\"ON\",\"brightness\":128}");
+
+        RequestDisconnect(_mockClient);
 
         Assert.Equal(CommunicationState.Okay, _light.CommunicationState);
     }

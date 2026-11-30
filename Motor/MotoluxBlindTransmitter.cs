@@ -20,7 +20,12 @@ public class MotoluxBlindTransmitter : Motor
     private readonly char[] _stopCommand;
 
     public MotoluxBlindTransmitter(string name, char deviceId, char blindId, RelayAction powerOnAction, int moveSeconds, SerialClient client)
-        : base(name, powerOnAction, moveSeconds, client)
+        : this(name, deviceId, blindId, powerOnAction, moveSeconds, client, null)
+    {
+    }
+
+    internal MotoluxBlindTransmitter(string name, char deviceId, char blindId, RelayAction powerOnAction, int moveSeconds, SerialClient client, TimeProvider? timeProvider)
+        : base(name, powerOnAction, moveSeconds, client, timeProvider)
     {
         _client = client;
         (char blindIdLow, char blindIdHigh) = GetIdBytes(blindId);
@@ -67,18 +72,23 @@ public class MotoluxBlindTransmitter : Motor
     public override void Raise()
     {
         _client.Send(_raiseCommand);
+        CurrentMoveAction = RelayAction.Raise;
+        CreateMoveTimer(Guid.NewGuid());
         CommunicationState = CommunicationState.Okay;
     }
 
     public override void Lower()
     {
         _client.Send(_lowerCommand);
+        CurrentMoveAction = RelayAction.Lower;
+        CreateMoveTimer(Guid.NewGuid());
         CommunicationState = CommunicationState.Okay;
     }
 
     public override void Stop()
     {
         _client.Send(_stopCommand);
+        CurrentMoveAction = RelayAction.None;
         CommunicationState = CommunicationState.Okay;
     }
 }

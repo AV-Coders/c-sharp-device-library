@@ -25,10 +25,15 @@ public class Zigbee2MqttLight : Light
     private const string StateRequest = "{\"state\": \"\", \"brightness\": \"\"}";
     private readonly Dictionary<string, int> _missedReplies = new();
 
-    public Zigbee2MqttLight(string name, string topic, MqttClient client) : base(name)
+    private readonly bool _supportsBrightness;
+
+    public override bool SupportsBrightness => _supportsBrightness;
+
+    public Zigbee2MqttLight(string name, string topic, MqttClient client, bool supportsBrightness = true) : base(name, client)
     {
         _topic = topic;
         _client = client;
+        _supportsBrightness = supportsBrightness;
 
         _client.SubscribeToTopic($"{TopicPrefix}/{topic}", HandleValueChange);
         _client.ConnectionStateHandlers += HandleConnectionState;

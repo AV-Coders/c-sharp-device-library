@@ -10,9 +10,17 @@ public abstract class Light : DeviceBase
     public UintHandler? BrightnessChangeHandlers;
     public abstract List<LightPreset> Presets();
 
-    protected Light(string name) 
-        : base(name, CommunicationClient.None)
+    public virtual bool SupportsBrightness => true;
+
+    protected Light(string name)
+        : this(name, CommunicationClient.None)
     {
+    }
+
+    protected Light(string name, CommunicationClient client)
+        : base(name, client)
+    {
+        client.ConnectionStateHandlers -= HandleRequestedDisconnect;
     }
     
     public uint Brightness

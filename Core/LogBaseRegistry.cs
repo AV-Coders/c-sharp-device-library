@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace AVCoders.Core;
 
 public record SourcedIssue(LogBase Source, Issue Issue);
@@ -23,10 +25,14 @@ public static class LogBaseRegistry
     /// <summary>
     /// Fires when any instance's ongoing issue set changes — a "refresh your dashboard" signal
     /// carrying the aggregate snapshot. Momentary-only changes (blip counters ticking) are skipped.
-    /// The originating instance is passed as sender. Subscriber exceptions are swallowed — handle
-    /// your own if you want visibility.
+    /// The originating instance is passed as sender. A subscriber exception is logged and doesn't
+    /// stop the other subscribers.
     /// </summary>
     public static event EventHandler<OngoingIssuesChangedEventArgs>? OngoingIssuesChanged;
+
+    public static event EventHandler<LogBase>? Registered;
+
+    public static event EventHandler<LogBase>? Deregistered;
 
     public static void Register(LogBase instance)
     {
@@ -35,15 +41,19 @@ public static class LogBaseRegistry
             Instances.Add(instance);
         }
         instance.IssuesChanged += OnInstanceIssuesChanged;
+        Raise(Registered, instance, instance, nameof(Registered));
     }
 
     public static void Deregister(LogBase instance)
     {
+        bool removed;
         lock (Lock)
         {
-            Instances.Remove(instance);
+            removed = Instances.Remove(instance);
         }
         instance.IssuesChanged -= OnInstanceIssuesChanged;
+        if (removed)
+            Raise(Deregistered, instance, instance, nameof(Deregistered));
     }
 
     public static IReadOnlyList<LogBase> GetAll()
@@ -103,16 +113,23 @@ public static class LogBaseRegistry
         var handlers = OngoingIssuesChanged;
         if (handlers == null)
             return;
-        var args = new OngoingIssuesChangedEventArgs(GetOngoingIssues());
+        Raise(handlers, sender, new OngoingIssuesChangedEventArgs(GetOngoingIssues()), nameof(OngoingIssuesChanged));
+    }
+
+    private static void Raise<TArgs>(EventHandler<TArgs>? handlers, object? sender, TArgs args, string eventName)
+    {
+        if (handlers == null)
+            return;
         foreach (var handler in handlers.GetInvocationList())
         {
             try
             {
-                ((EventHandler<OngoingIssuesChangedEventArgs>)handler)(sender, args);
+                ((EventHandler<TArgs>)handler)(sender, args);
             }
-            catch
+            catch (Exception e)
             {
-                // The registry has no log sink of its own; per-subscriber isolation only.
+                LogBase.LoggerFactory.CreateLogger(typeof(LogBaseRegistry)).LogError(e,
+                    "A LogBaseRegistry.{Event} handler threw an exception for {InstanceName}", eventName, (sender as LogBase)?.Name);
             }
         }
     }

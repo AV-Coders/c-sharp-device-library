@@ -150,6 +150,19 @@ public class RecorderTest
     }
 
     [Fact]
+    public void DesiredTransportStateHandlers_FireOnceForEachChange()
+    {
+        var fired = new List<TransportState>();
+        _recorder.DesiredTransportStateHandlers += fired.Add;
+
+        _recorder.Record();
+        _recorder.Record();
+        _recorder.Stop();
+
+        Assert.Equal([TransportState.Recording, TransportState.Stopped], fired);
+    }
+
+    [Fact]
     public void Record_SetsDesiredTransportStateToRecording()
     {
         _recorder.Record();
