@@ -21,6 +21,7 @@ Published to [nuget.org](https://www.nuget.org/packages/AVCoders.Display). See t
 - `CecDisplay`
 - `NovaStarH5`
 - `ColorlightDeviceControlProtocolClassB`
+- `BarcoPulse`
 
 ## Usage
 
@@ -85,5 +86,23 @@ Every `PhilipsSICP` read is read while Off: none of their entries in *The SICP C
 | Temperature | `2F` | 11 |
 
 A model information report (`A1`) doesn't say which field it answers (p.11), so a late reply can't be matched to its read. After an `A1` read goes unanswered, the other `A1` reads wait for the next poll. A value that is blank, or only NULs or spaces, shows the raw reply.
+
+`BarcoPulse` drives Barco Pulse projectors over JSON-RPC 2.0 on TCP port 9090. The page numbers below are from Barco's Pulse API reference guide for the F80, TDE9599_02 (Pulse API 1.7, catalogue 2.1.5): the port is on p.3. On every connect the driver subscribes to `system.state`, `image.window.main.source` and the `image.connector.<name>.detectedsignal` of the connector named after each source, then reads each of them once. It doesn't poll: state comes from the subscription's `property.changed` notifications.
+
+Given the projector's numeric pass code, the driver sends `authenticate` with it first on every connect (p.6). The subscribe and the reads follow straight away, without waiting for the answer. With no pass code it skips `authenticate`, which leaves the session at normal end-user access (p.6). The pass code shows as `{"code":"***"}` in the request log.
+
+The constructor's `sources` map ties each `Input` to the projector's source name. With no map the driver uses the default sources (SDI and HDMI): `Sdi` → `SDI` and `Hdmi1` → `HDMI`. Source names vary by model, and `image.source.list` returns the projector's own (p.22). The driver reads each source's signal from the connector with the source's name, which holds for single-connector sources such as HDMI and SDI. An object name is the name in lower case with every non-word character removed, so `DisplayPort 1` becomes `displayport1` (p.23–24), and a connector's signal is `image.connector.<name>.detectedsignal` (p.25). Each source's signal is a `BarcoPulseConnector` in `Connectors`, and its resolution, or `No signal`, shows as a Detail.
+
+Every request carries its own id, power included, and is matched to its reply with `SentCommandTracker` for 5 s from when the driver hands it to the client. An error reply is written onto the action's audit entry as Rejected. A request unanswered within 5 s is written on as NoReply; the driver checks for those every 5 s. An error reply never sets the communication state to Okay.
+
+- `authenticate` is accepted only when it answers `"result": true` (p.6). Any other answer, an error, or no answer within 5 s raises a Critical `pass-code` issue. It doesn't set the communication state to Error. The next accepted `authenticate` clears the issue.
+- Error -32001, "Access permission error", on any other request raises a Critical `access-permission-<request>` issue that quotes the reply and says whether a pass code is set. `<request>` is `system.poweron`, `system.poweroff`, `property.set image.window.main.source` (every source change), `property.subscribe` or `property.get <property>`. TDE9599_02 doesn't list error codes; it refers to the JSON-RPC 2.0 error object (p.7). The code and message are as an F80-4K7 sends them. The next accepted answer to that same request clears the issue, and an accepted `authenticate` clears every `access-permission-` issue.
+- Any other error raises a Minor momentary `rejected-request-<request>` issue. After 3 rejections of that request with no accepted answer to it between them, it escalates to a Major ongoing issue, which the next accepted answer to that same request resolves.
+- An error reply that matches no request awaiting one raises a Minor momentary `unmatched-error` issue, whatever its code. It never escalates or becomes ongoing.
+- A reply that isn't JSON raises a momentary `unreadable-reply` issue.
+
+After an error reply to a power or source command, the driver reads `system.state` or `image.window.main.source` again. That corrects the state the `Display` base set when the command went out. The answer to that read doesn't force the command again.
+
+Requests awaiting a reply are forgotten on every change of connection state. With an `AvCodersTcpClient`, a command made while the connection is down waits in the client's send queue. The client drops it after its queue timeout and records it as Dropped on the action's audit entry. If the connection comes back first, the command is written ahead of the `authenticate`, but the driver has already forgotten it: a refusal of it raises only the `unmatched-error` issue and isn't read again. A reply to a forgotten request, or one that comes more than 5 s after its request was handed to the client, matches nothing: a result is ignored, and an error raises the `unmatched-error` issue.
 
 See the [repository README](https://github.com/AV-Coders/c-sharp-device-library) for logging, tracing and the full architecture overview.
