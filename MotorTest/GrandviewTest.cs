@@ -32,6 +32,26 @@ public class GrandviewTest
     }
 
     [Fact]
+    public async Task OnMoveActionChanged_FiresOnStartChangeStopAndMoveEnd()
+    {
+        var time = new FakeTimeProvider();
+        var motor = new Grandview("Screen", _mockClient.Object, RelayAction.Lower, MoveSeconds, time);
+        var seen = new List<RelayAction>();
+        motor.OnMoveActionChanged += seen.Add;
+
+        motor.Raise();
+        motor.Raise();
+        motor.Lower();
+        await Task.Run(() => time.Advance(MoveTime));
+
+        Assert.Equal([RelayAction.Raise, RelayAction.Lower, RelayAction.None], seen);
+
+        motor.Raise();
+        motor.Stop();
+        Assert.Equal([RelayAction.Raise, RelayAction.Lower, RelayAction.None, RelayAction.Raise, RelayAction.None], seen);
+    }
+
+    [Fact]
     public async Task LowerBeforeTheRaiseHasEnded_StaysOnLowerUntilTheLowerHasEnded()
     {
         var time = new FakeTimeProvider();

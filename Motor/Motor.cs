@@ -8,7 +8,21 @@ public abstract class Motor : DeviceBase
     private readonly Action _powerOffAction;
     protected readonly int MoveSeconds;
     protected Guid CurrentMoveId;
-    public RelayAction CurrentMoveAction { get; protected set; } = RelayAction.None;
+    private RelayAction _currentMoveAction = RelayAction.None;
+    public event Action<RelayAction>? OnMoveActionChanged;
+
+    public RelayAction CurrentMoveAction
+    {
+        get => _currentMoveAction;
+        protected set
+        {
+            if (_currentMoveAction == value)
+                return;
+            _currentMoveAction = value;
+            OnMoveActionChanged?.Invoke(value);
+        }
+    }
+
     private readonly TimeProvider _timeProvider;
     private CancellationTokenSource _cancellationTokenSource = new ();
 
