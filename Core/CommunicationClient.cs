@@ -618,8 +618,26 @@ public abstract class UdpClient : IpComms
     }
 }
 
-public abstract class WebSocketClient(string host, ushort port, string name, CommandStringFormat commandStringFormat)
-    : IpComms(host, port, name, commandStringFormat);
+public abstract class WebSocketClient : IpComms
+{
+    protected WebSocketClient(string host, ushort port, string name, CommandStringFormat commandStringFormat)
+        : base(host, port, name, commandStringFormat)
+    {
+    }
+
+    internal WebSocketClient(string host, ushort port, string name, CommandStringFormat commandStringFormat, TimeProvider timeProvider)
+        : base(host, port, name, commandStringFormat, timeProvider)
+    {
+    }
+
+    public abstract void AddDefaultHeader(string key, string value);
+
+    public abstract void RemoveDefaultHeader(string key);
+
+    public abstract void AddSubProtocol(string subProtocol);
+
+    public abstract void RemoveSubProtocol(string subProtocol);
+}
 
 public interface IWakeOnLan
 {

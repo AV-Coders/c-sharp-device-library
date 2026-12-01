@@ -52,7 +52,7 @@ display.PowerOn();
 | `AVCoders.Power` | PDUs / outlets | `TrippLitePdu`/`TrippLiteOutlet` (SNMPv3, Tripp Lite / Eaton PowerAlert incl. ATS models), `ServerEdgePdu`/`ServerEdgeOutlet` (REST), `ThorRf11IqPdu`/`ThorRf11IqOutlet` (HTTP) |
 | `AVCoders.MediaPlayer` | Media players / recorders / IPTV | `LumensLc300`, `ExtronSmp351`, `TriplePlay`, `VitecHttp`/`VitecServer`, `ExterityTci`, `AppleTvCec` |
 | `AVCoders.Motor` | Screens / blinds / shades | `ScreenTechnicsConnect`, `Grandview`, `MotoluxBlindTransmitter`, `BondDevice`/`BondGroup` |
-| `AVCoders.Lighting` | Lighting & dimmers | `CBusLight`, `DyNet` (Dynalite), `Zigbee2MqttLight` |
+| `AVCoders.Lighting` | Lighting & dimmers | `CBusLight`, `DyNet` (Dynalite), `Zigbee2MqttLight`, `CasambiLight` |
 | `AVCoders.Alarm` | Alarm panels | Base classes only: `AlarmPanel`, `Area`, `Zone`, `Relay` |
 | `AVCoders.Annotator` | Annotation devices | `ExtronAnnotator401` |
 | `AVCoders.Interface` | Touch panels / smart-home interfaces | `TybaTurn2`, `GlobalCacheContactClosure` (Global Cache iTach relays) |
