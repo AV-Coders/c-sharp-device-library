@@ -19,6 +19,7 @@ Published to [nuget.org](https://www.nuget.org/packages/AVCoders.Core). See the 
 - **`SentCommandTracker<TCommand>`** — the commands a driver has sent, in send order, so each reply or error can be matched to the command it answers: see [Matching replies to sent commands](#matching-replies-to-sent-commands).
 - **`ExtronSis`** — what Extron SIS error codes mean, shared by the Extron drivers in every package: `MeansNotSupported(error)` is true for `E10` (invalid command), `E13` (invalid parameter) and `E14` (not valid for this configuration). `Printable(command)` shows a command with its escape as `Esc ` and without its trailing carriage return.
 - **`Bytes`** — byte helpers. `Escaped(bytes, maxShown)` shows bytes a device sent, for an issue or a log: printable ASCII as it is, every other byte as `\xHH`, at most `maxShown` bytes, with `...` after a cut.
+- **`HealthManager`** (`AVCoders.Core.Health`) — the program's lifecycle state and the errors it reports, with every ongoing `LogBase` issue read from `LogBaseRegistry`, for health endpoints, health hubs and management pages: see [Program health](#program-health).
 - Shared enums, handler delegates and `ThreadWorker`.
 
 ## Logging
@@ -133,3 +134,34 @@ Where the library writes them:
 ### Trigger id: which action
 
 `Trigger.Id` is the current action's id, 8 lowercase hex characters (`a3f9c2e1`), held in an `AsyncLocal` separate from `Actor.Current`: the actor is who, the trigger is which action, and a flow a device starts has an id and the actor of whatever received it: the worker's `System` actor, `Actor.System(<client name>)` for an MQTT message, or `Actor.Peer(...)` for a TCP server read. `Trigger.Start()` sets a new id and returns it. Synchronous callbacks on threads that outlive the call, such as Crestron SDK event threads, use `using (Trigger.Begin())`, which starts a new id and restores the previous one on dispose. Each `ThreadWorker` pass starts its own, so every poll cycle, reconnect attempt and received chunk has one; browser events, MCP tool calls and SignalR hub calls start theirs in the UI and SignalR packages. `Audit.Record` stamps the current id and never starts one. Work that runs later on another thread, such as a queued command when it is sent or a device reply matched to the command that caused it, resumes the id it was given with `using (Trigger.Resume(id)) { ... }`, which restores the previous id on dispose. A null id, from a command sent outside any trigger such as at program startup, keeps the current id, so a matched reply stays under the receive's id. While an id is set, every `LogBase` log scope, tracing span and `Events` entry carries `TriggerId` (`LogBase.TriggerIdProperty`), next to `Actor`.
+
+## Program health
+
+`HealthManager` (namespace `AVCoders.Core.Health`) holds the program's lifecycle state and the errors the program reports. It holds no issues: on each call that needs them, it reads every ongoing `LogBase` issue from `LogBaseRegistry`. `HealthManager.Instance` is the program's one, and the only one that follows `LogBaseRegistry.OngoingIssuesChanged`. `new HealthManager(() => issues)` builds one that reads its ongoing issues from that function instead, for tests.
+
+- **`SetLifecycleState(state)`** — `Initialising` (the state at creation), `Healthy`, `BootError` or `Stopping`. While the state is `BootError`, `Healthy` is ignored and raises no `Changed`; every other state replaces it.
+- **`CurrentState`** — the lifecycle state, except that `Healthy` reads `Degraded` while an error above `Warning` is active or an issue above `Minor` is ongoing. An issue from a source for which `IsOfflineAndNotExpectedOnline` is true doesn't count.
+- **`ReportError(source, message, severity, detail)`** — adds an active `HealthErrorEntry` and returns its id. Severity is `Warning`, `Error` (the default) or `Fatal`. `ReportError(source, exception, severity)` takes `"<exception type>: <message>"` as the message and the whole exception, stack trace and inner exceptions included, as the detail. `ResolveError(id)` marks the entry resolved; an unknown or already resolved id does nothing and raises no `Changed`. Past 100 entries, each new entry drops the oldest resolved one. Active entries are never dropped.
+- **`SetNotExpectedOnline(clientsBySource)`** — the sources whose being offline is status, not a fault, each with the `CommunicationClient` that says whether it is online. A client maps to itself; a device maps to its client. Each call replaces the whole list. `IsOfflineAndNotExpectedOnline(source)` is true while the source is listed and its client isn't `Connected`. While it is true, that source's issues don't make the state `Degraded`; the snapshot still lists them.
+- **`RoomName`** and **`Build`** — the program's name and build, set by the program.
+- **`BootTimeUtc`** — when the manager was created.
+- **`GetSnapshot()`** — `HealthSnapshot(State, BootTimeUtc, RoomName, Build, Errors, Issues)`. `State` is `CurrentState` as text. `Errors` lists active entries first, then newest first, as `HealthErrorEntry(Id, Timestamp, Source, Message, Severity, Active, Detail)`. `Issues` lists the ongoing issues, highest severity first, then longest-standing first, as `HealthIssueEntry(Source, Key, Message, Severity, RaisedAtUtc, LastRaisedAtUtc, OccurrenceCount)`. States and severities are text. Each call returns new lists.
+- **`Changed`** — raised with a new snapshot after each call to `SetLifecycleState`, `ReportError`, `ResolveError`, `SetNotExpectedOnline`, `RoomName` or `Build`, even when the value doesn't change, apart from the two cases above that raise none; and, on `Instance`, after each change to the registry's ongoing issues. It runs on the thread that made the change. Each subscriber runs in its own try/catch: a throwing subscriber is logged as an Error and the others still run.
+- Members lock their state. When two threads change it at once, `Changed` can deliver their snapshots out of order.
+
+```csharp
+using AVCoders.Core.Health;
+
+HealthManager.Instance.RoomName = "Court 1";
+HealthManager.Instance.Build = typeof(Main).Assembly.GetName().Version?.ToString();
+try
+{
+    CreateRoom();
+    HealthManager.Instance.SetLifecycleState(AppHealthState.Healthy);
+}
+catch (Exception e)
+{
+    HealthManager.Instance.ReportError("CreateRoom", e, HealthErrorSeverity.Fatal);
+    HealthManager.Instance.SetLifecycleState(AppHealthState.BootError);
+}
+```
