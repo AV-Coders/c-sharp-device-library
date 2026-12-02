@@ -365,7 +365,7 @@ public class AvCodersWebSocketClient : WebSocketClient
                 dropped = oldest.Value;
                 _sendQueue.RemoveFirst();
             }
-            _sendQueue.AddLast(new QueuedPayload<(byte[] Bytes, string? Message)>(TimeProvider.GetUtcNow(), (bytes, message), Trigger.Id));
+            _sendQueue.AddLast(new QueuedPayload<(byte[] Bytes, string? Message)>(TimeProvider.GetUtcNow(), (bytes, message), Trigger.Id, WaitsForTheReconnect()));
         }
 
         if (dropped == null)
