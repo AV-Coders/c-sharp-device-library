@@ -181,6 +181,25 @@ public class HealthManagerTest : IDisposable
     }
 
     [Fact]
+    public void ReportError_WithoutTitle_LeavesTitleNull()
+    {
+        _manager.ReportError("Dsp", "Connection lost");
+
+        var entry = Assert.Single(_manager.GetSnapshot().Errors);
+        Assert.Null(entry.Title);
+    }
+
+    [Fact]
+    public void ReportError_WithTitle_StoresTitle()
+    {
+        _manager.ReportError("Blu-ray to Crosspoint input 3", "attempt 1", HealthErrorSeverity.Warning, "Phase Raised", "Blu-ray player was turned back on");
+
+        var entry = Assert.Single(_manager.GetSnapshot().Errors);
+        Assert.Equal("Phase Raised", entry.Detail);
+        Assert.Equal("Blu-ray player was turned back on", entry.Title);
+    }
+
+    [Fact]
     public void ReportError_WithException_NamesTheTypeAndCarriesTheStackTrace()
     {
         Exception thrown;
@@ -237,6 +256,78 @@ public class HealthManagerTest : IDisposable
 
         Assert.Equal(AppHealthState.Healthy, _manager.CurrentState);
         var entry = Assert.Single(_manager.GetSnapshot().Errors);
+        Assert.False(entry.Active);
+    }
+
+    [Fact]
+    public void UpdateError_ReplacesTheEntryInPlaceAndRaisesChanged()
+    {
+        var id = _manager.ReportError("Blu-ray to Crosspoint input 3", "attempt 1", HealthErrorSeverity.Warning);
+        var original = Assert.Single(_manager.GetSnapshot().Errors);
+        HealthSnapshot? lastSnapshot = null;
+        var eventCount = 0;
+        _manager.Changed += snapshot =>
+        {
+            lastSnapshot = snapshot;
+            eventCount++;
+        };
+
+        _manager.UpdateError(id, "attempt 2", "Phase Raised", "Blu-ray player was turned back on");
+
+        Assert.Equal(1, eventCount);
+        var entry = Assert.Single(_manager.GetSnapshot().Errors);
+        Assert.Equal(id, entry.Id);
+        Assert.Equal(original.Timestamp, entry.Timestamp);
+        Assert.Equal("Blu-ray to Crosspoint input 3", entry.Source);
+        Assert.Equal("attempt 2", entry.Message);
+        Assert.Equal("Phase Raised", entry.Detail);
+        Assert.Equal("Blu-ray player was turned back on", entry.Title);
+        Assert.Equal(nameof(HealthErrorSeverity.Warning), entry.Severity);
+        Assert.True(entry.Active);
+        Assert.NotNull(lastSnapshot);
+        Assert.Equal(entry, Assert.Single(lastSnapshot.Errors));
+    }
+
+    [Fact]
+    public void UpdateError_WithoutDetailAndTitle_ClearsThemToNull()
+    {
+        var id = _manager.ReportError("Blu-ray to Crosspoint input 3", "attempt 1", HealthErrorSeverity.Warning, "Phase Raised", "Blu-ray player was turned back on");
+
+        _manager.UpdateError(id, "attempt 2");
+
+        var entry = Assert.Single(_manager.GetSnapshot().Errors);
+        Assert.Equal("attempt 2", entry.Message);
+        Assert.Null(entry.Detail);
+        Assert.Null(entry.Title);
+    }
+
+    [Fact]
+    public void UpdateError_UnknownId_DoesNothingAndRaisesNoEvent()
+    {
+        var eventCount = 0;
+        _manager.Changed += _ => eventCount++;
+
+        _manager.UpdateError(Guid.NewGuid(), "attempt 2", "detail", "title");
+
+        Assert.Equal(0, eventCount);
+        Assert.Empty(_manager.GetSnapshot().Errors);
+    }
+
+    [Fact]
+    public void UpdateError_ResolvedEntry_StaysResolvedAndRaisesNoEvent()
+    {
+        var id = _manager.ReportError("Blu-ray to Crosspoint input 3", "attempt 1", HealthErrorSeverity.Warning, "Phase 1", "Initial title");
+        _manager.ResolveError(id);
+        var eventCount = 0;
+        _manager.Changed += _ => eventCount++;
+
+        _manager.UpdateError(id, "attempt 2", "Phase 2", "Updated title");
+
+        Assert.Equal(0, eventCount);
+        var entry = Assert.Single(_manager.GetSnapshot().Errors);
+        Assert.Equal("attempt 1", entry.Message);
+        Assert.Equal("Phase 1", entry.Detail);
+        Assert.Equal("Initial title", entry.Title);
         Assert.False(entry.Active);
     }
 

@@ -16,7 +16,7 @@ public enum HealthErrorSeverity
     Fatal
 }
 
-public record HealthErrorEntry(Guid Id, DateTime Timestamp, string Source, string Message, string Severity, bool Active, string? Detail = null);
+public record HealthErrorEntry(Guid Id, DateTime Timestamp, string Source, string Message, string Severity, bool Active, string? Detail = null, string? Title = null);
 
 public record HealthIssueEntry(string Source, string Key, string Message, string Severity, DateTime RaisedAtUtc, DateTime LastRaisedAtUtc, int OccurrenceCount);
 

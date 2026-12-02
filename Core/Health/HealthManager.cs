@@ -82,9 +82,9 @@ public class HealthManager
     public Guid ReportError(string source, Exception exception, HealthErrorSeverity severity = HealthErrorSeverity.Error) =>
         ReportError(source, $"{exception.GetType().Name}: {exception.Message}", severity, exception.ToString());
 
-    public Guid ReportError(string source, string message, HealthErrorSeverity severity = HealthErrorSeverity.Error, string? detail = null)
+    public Guid ReportError(string source, string message, HealthErrorSeverity severity = HealthErrorSeverity.Error, string? detail = null, string? title = null)
     {
-        var entry = new HealthErrorEntry(Guid.NewGuid(), DateTime.UtcNow, source, message, severity.ToString(), true, detail);
+        var entry = new HealthErrorEntry(Guid.NewGuid(), DateTime.UtcNow, source, message, severity.ToString(), true, detail, title);
         lock (_lock)
         {
             _errors.Add(entry);
@@ -97,6 +97,18 @@ public class HealthManager
         }
         RaiseChanged();
         return entry.Id;
+    }
+
+    public void UpdateError(Guid id, string message, string? detail = null, string? title = null)
+    {
+        lock (_lock)
+        {
+            var index = _errors.FindIndex(e => e.Id == id);
+            if (index < 0 || !_errors[index].Active)
+                return;
+            _errors[index] = _errors[index] with { Message = message, Detail = detail, Title = title };
+        }
+        RaiseChanged();
     }
 
     public void ResolveError(Guid id)
