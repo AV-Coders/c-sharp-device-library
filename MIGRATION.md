@@ -1,3 +1,148 @@
+# Migrating to the release where CommunicationState gained Degraded
+
+`CommunicationState` has one new value, appended after `SendOnly`:
+
+| Value | Integer | Meaning |
+| --- | --- | --- |
+| `Degraded` | 7 | `Okay` or `SendOnly`, with an ongoing Major or Critical issue other than `communication` |
+
+A `switch` on `CommunicationState` needs an arm for `Degraded`, or its `default` arm takes it.
+
+## When it shows
+
+`DeviceBase` shows `Degraded` in place of `Okay` or `SendOnly` while the device has an ongoing
+Major or Critical issue under any key except `communication`. Minor issues leave it `Okay`.
+`NotConnected`, `NotResponding` and `Error` show over it, and `Unknown` and `NotAttempted` are
+unaffected.
+
+The issues drive it, not the replies. A driver that sets `CommunicationState =
+CommunicationState.Okay` while such an issue is open leaves it `Degraded`. Resolving the last
+one, or lowering it to Minor, moves it back to `Okay` or `SendOnly`. Each change is announced
+through `CommunicationStateHandlers` and `OnCommunicationStateChanged`, in order, like any other.
+Underneath, the driver's own state is unchanged, so polls, `NotResponding` and reconnects work as
+before.
+
+An announcement now carries the value that holds when it's delivered, not when the change was
+made. When changes pile up behind one being delivered (a set made inside a handler, or on another
+thread meanwhile), handlers get the latest value once, and a value that's already been replaced
+isn't announced. A set made outside a handler, with nothing else being delivered, is announced
+as before.
+
+Existing Major issues now show `Degraded` too. For example:
+
+- `power-state` and `input` while a display's polled power or input differs from what was asked for
+- `bad-control:<name>` on the Q-SYS, Yamaha and Biamp drivers
+- a momentary issue that has escalated to Major, such as BiampTtp's `unanswered-query` or
+  SonySimpleIpControl's `rejected-<CMD>`
+- CasambiNetwork's `inventory`, and TrippLitePdu's `input-redundancy`
+- a driver's own comms key (`login`, `password`, `session`, …) that's still open when the
+  driver sets `Okay`
+
+## Is the device answering?
+
+`DeviceBase.IsAnswering()` is true while the device is answering: `Okay`, and `Degraded` shown
+over `Okay`. A one-way device is never answering, so it's false for `SendOnly` and for `Degraded`
+shown over `SendOnly`. Code that compares `CommunicationState == CommunicationState.Okay` to mean
+"the device is answering" uses `IsAnswering()` instead. `ServerEdgePdu` does, so it still sends
+outlet commands while `Degraded`.
+
+## A rejected command raises an issue for that command
+
+A command is a `ControlCommand(Action, Target)` record in `AVCoders.Core`: the action plus what
+it acts on, never the value being set. `new ControlCommand("recall preset", "Narrow")` reads
+"recall preset Narrow", and `new ControlCommand("zoom")` reads "zoom". Each preset is its own
+command; zooming in and zooming out are both `zoom`.
+
+`ReportCommandRejected(triggerId, command, reply)` (protected, on `DeviceBase`):
+
+- raises an ongoing issue under `rejected-command:<command>`, for example
+  `rejected-command:recall preset Narrow`, with the message `<device name> rejected <command>
+  with <reply>`
+- uses Major, unless the room program set another severity for the action
+- sets `Okay` after raising the issue, so the device goes straight to `Degraded` while the
+  issue is Major or Critical, with no `Okay` announced first
+- marks the action's audit entry Rejected, `<command> answered <reply>`
+
+It does nothing while `DeviceSendsResponses` is false, since no reply could ever resolve the
+issue.
+
+The same command rejected again keeps the one issue, with its message updated when the reply
+differs. `ReportCommandAccepted(command)` resolves it; a driver calls it on that command's own
+success reply. Other commands, polls, replies and reconnects leave it open. Issues live in
+memory, so a program restart clears it. Setting `DeviceSendsResponses` to false resolves every
+open rejection issue, since no reply can confirm those commands again.
+
+`SetRejectionSeverity(action, severity)` (public, on `DeviceBase`) sets the severity for every
+command of that action, and changes the action's open issues to it. A Minor severity leaves the
+device `Okay`:
+
+```csharp
+camera.SetRejectionSeverity(SonyVisca.RecallPresetAction, IssueSeverity.Minor);
+```
+
+`ReportRejected` and its momentary `rejected-command` issue are unchanged. `LGCommercial`,
+`SamsungMdc`, `PhilipsSICP`, `YamahaXmv`, `GlobalCacheContactClosure`, `BlustreamAmf41W`,
+`ExtronSisMatrix`, `ExtronDtpCpxx` and `LumensLc300` call it, and `SonyVisca` calls it for an
+error that matches no waiting command.
+
+## SonyVisca, AverVisca and the IV-CAMs
+
+The actions are public constants:
+
+| Driver | Actions |
+| --- | --- |
+| `SonyVisca`, and every driver built on it | `PowerAction` "power", `ZoomAction` "zoom", `PanTiltAction` "pan/tilt", `FocusAction` "focus", `RecallPresetAction` "recall preset", `SavePresetAction` "save preset" |
+| `ITrackingCamera` (`AverVisca`, `CrestronIvCamI12`) | `ITrackingCamera.SetTrackingAction` "set tracking" |
+| `CrestronIvCamI12` | `SelectCameraAction` "select camera", `SetIntelligentSwitchingAction` "set intelligent switching", `SetCompanionCameraAction` "set companion camera", `ClearCompanionCamerasAction` "clear companion cameras" |
+
+A preset command's target is the preset's name in `PresetNames`, or its number when it has
+none. A set companion camera command's target is the companion's number.
+
+- An error reply to a control command used to raise the momentary `rejected-command` issue
+  "The camera rejected <description> with <reply>". It now raises the ongoing
+  `rejected-command:<command>` issue "<Name> rejected <command> with <reply>". The same
+  command's completion resolves it; its ACK doesn't.
+- A recall rejected after its ACK clears the preset, when that preset is still the last one
+  recalled: `LastRecalledPreset` becomes `CameraBase.NoActivePreset` and `OnPresetCleared`
+  fires, as it does after a pan/tilt or zoom stop. A recall rejected without an ACK changes
+  nothing, even when it asked for the preset that's already recalled.
+- An `AverVisca.SetTracking` rejected after its ACK sets `TrackingMode` to `Unknown`, when the
+  mode is still the one it asked for. One rejected without an ACK changes nothing.
+- `CrestronIvCamI12` undoes nothing on a rejection. Its poll reads tracking, intelligent
+  switching, the active camera and the companion addresses back from the camera.
+- An error reply no longer sets `Okay` before it's matched. A rejected command raises its issue
+  first, so from `NotResponding`, `Error` or `Unknown` a Major rejection is announced as
+  `Degraded` alone, not `Okay` then `Degraded`. Other replies set `Okay` as before.
+- An error that matches no waiting command still raises the momentary `rejected-command` issue
+  "The camera rejected a command with <reply>".
+- An error reply to the power poll or to an IV-CAM-I12 query no longer raises the momentary
+  `rejected-command` issue. It still logs an Error line, adds the `Unable to query …` event,
+  marks the audit entry Rejected and sets `Okay`. Version and pan/tilt status errors are
+  unchanged.
+- Power, zoom, pan/tilt and focus commands now carry their command, so their errors name it.
+  They used to be reported as "a command". With IP headers they are now also kept by sequence
+  number, which they weren't before.
+- The `Unable to <command>: <error>` event and the audit text name the command without its
+  value. Preset commands read as before. The others change:
+  - `AverVisca`: `set tracking to <mode>` is now `set tracking`.
+  - `CrestronIvCamI12`: `start tracking` and `pause tracking` are now `set tracking`;
+    `select camera <n>` is now `select camera`; `turn intelligent switching on` and `off` are
+    now `set intelligent switching`; `set companion camera <n> to <address>` is now
+    `set companion camera <n>`; `clear the companion cameras` is now `clear companion cameras`.
+  - Power, zoom, pan/tilt and focus errors used to add only the error text as the event. They
+    now add `Unable to power: …`, `Unable to zoom: …` and so on.
+- In a driver derived from `SonyVisca`, `SendCommand(bytes, description, onCompleted)` is now
+  `SendCommand(bytes, command, onCompleted, onRejected)`, and the `ControlCommand` is required.
+
+## Custom drivers
+
+`LogBase` has a new `protected virtual void OnIssuesChanged()`, called on every issue change
+before the `IssuesChanged` subscribers, even when there are none. `DeviceBase` overrides it to
+show or clear `Degraded`, so a driver that overrides it calls `base.OnIssuesChanged()`.
+
+`CameraBase.ClearPreset()` is now protected. It sets `LastRecalledPreset` to `NoActivePreset` and
+fires `OnPresetCleared`, as a pan/tilt or zoom stop does.
+
 # Migrating to the release where CommunicationState gained NotConnected, NotResponding and SendOnly
 
 `CommunicationState` has three new values. They're appended, so the existing values keep their

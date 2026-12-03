@@ -230,6 +230,42 @@ public class ServerEdgePduTest : ServerEdgePduFixture, IDisposable
     }
 }
 
+public class ServerEdgePduDegradedTest : ServerEdgePduFixture, IDisposable
+{
+    private readonly PduWithAnInputIssue _serverEdgePdu;
+
+    public ServerEdgePduDegradedTest()
+    {
+        _serverEdgePdu = new PduWithAnInputIssue(RestClient.Object);
+    }
+
+    public void Dispose() => _serverEdgePdu.Dispose();
+
+    private sealed class PduWithAnInputIssue(RestComms client)
+        : ServerEdgePdu(client, "test", DefaultUser, DefaultPassword, 8)
+    {
+        public void RaiseAMajorIssue() => RaiseOngoingIssue("input", "The input is wrong");
+    }
+
+    [Fact]
+    public async Task OutletPowerOn_WhileDegraded_IsSent()
+    {
+        await WaitForStartup(_serverEdgePdu);
+        Respond(StatusBody);
+        _serverEdgePdu.RaiseAMajorIssue();
+        Assert.Equal(CommunicationState.Degraded, _serverEdgePdu.CommunicationState);
+        ReplyTo(StatusPath, OnlyTheFirstOutletOnBody);
+        ReplyTo("/ons.cgi?led=11000000", SuccessBody);
+
+        _serverEdgePdu.Outlets[1].PowerOn();
+        await RequestsSent(_serverEdgePdu);
+
+        Assert.Equal(new[] { StatusPath, "/ons.cgi?led=11000000" }, Requests.ToArray());
+        Assert.Equal(PowerState.On, _serverEdgePdu.Outlets[1].PowerState);
+        Assert.Equal(CommunicationState.Degraded, _serverEdgePdu.CommunicationState);
+    }
+}
+
 [Collection(LoggerFactoryCollection.Name)]
 public class ServerEdgePduLogTest : ServerEdgePduFixture, IDisposable
 {

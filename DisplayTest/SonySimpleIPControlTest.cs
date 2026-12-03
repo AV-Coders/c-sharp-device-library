@@ -373,7 +373,7 @@ public class SonySimpleIPControlTest
             Feed("*SAVOLUFFFFFFFFFFFFFFFF\n");
         }
 
-        Assert.Equal(CommunicationState.Okay, _sonyTv.CommunicationState);
+        Assert.Equal(CommunicationState.Degraded, _sonyTv.CommunicationState);
         Assert.Contains(_sonyTv.GetIssues(), i => i.Key == "rejected-VOLU" && i.Status == IssueStatus.Momentary && i.OccurrenceCount == 3);
         Assert.Contains(_sonyTv.GetOngoingIssues(), i => i.Key == "rejected-VOLU");
 

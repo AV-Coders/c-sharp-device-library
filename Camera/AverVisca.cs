@@ -4,6 +4,8 @@ namespace AVCoders.Camera;
 
 public class AverVisca : SonyVisca, ITrackingCamera
 {
+    private static readonly ControlCommand SetTrackingCommand = new(ITrackingCamera.SetTrackingAction);
+
     public static readonly SerialSpec DefaultSerialConfig = new SerialSpec(
         SerialBaud.Rate9600, SerialParity.None, SerialDataBits.DataBits8, SerialStopBits.Bits1, SerialProtocol.Rs232
     );
@@ -49,14 +51,21 @@ public class AverVisca : SonyVisca, ITrackingCamera
                 LogWarning("Tracking mode {mode} has no command", mode);
                 return;
             }
+            var confirmed = false;
             void Confirm()
             {
+                confirmed = true;
                 TrackingMode = mode;
                 LogVerbose("Tracking Mode: {mode}", mode);
             }
+            void Reject()
+            {
+                if (confirmed && TrackingMode == mode)
+                    TrackingMode = CameraTrackingMode.Unknown;
+            }
             var sendsResponses = DeviceSendsResponses;
             var sent = SendCommand([_header, 0x01, 0x04, 0x7D, code, 0x00, CommandFooter],
-                $"set tracking to {mode}", sendsResponses ? Confirm : null);
+                SetTrackingCommand, sendsResponses ? Confirm : null, Reject);
             if (!sendsResponses && sent)
                 Confirm();
         }

@@ -524,6 +524,7 @@ public abstract class LogBase
     // not starve the rest (the registry is a permanent subscriber).
     private void RaiseIssuesChanged(Issue? changedIssue, IssueChangeKind kind)
     {
+        OnIssuesChanged();
         var handlers = IssuesChanged;
         if (handlers == null)
             return;
@@ -539,6 +540,10 @@ public abstract class LogBase
                 LogException(e, "An IssuesChanged handler threw an exception");
             }
         }
+    }
+
+    protected virtual void OnIssuesChanged()
+    {
     }
 
     private sealed class NullScope : IDisposable

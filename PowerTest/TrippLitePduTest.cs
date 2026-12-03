@@ -109,7 +109,7 @@ public abstract class TrippLitePduFixture
     protected async Task<TrippLitePdu> CreateInitialisedPdu()
     {
         var pdu = CreatePdu();
-        await PollUntil(() => pdu.CommunicationState == CommunicationState.Okay, "The PDU never initialised");
+        await PollUntil(pdu.IsAnswering, "The PDU never initialised");
         return pdu;
     }
 

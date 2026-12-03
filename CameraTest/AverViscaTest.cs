@@ -57,7 +57,47 @@ public class AverViscaTest
 
         Assert.Equal(CameraTrackingMode.Unknown, _camera.TrackingMode);
         Assert.Contains(_camera.Events,
-            e => e.Type == EventType.Error && e.Info == "Unable to set tracking to Auto: Command buffer full");
+            e => e.Type == EventType.Error && e.Info == "Unable to set tracking: Command buffer full");
+    }
+
+    [Fact]
+    public void SetTracking_ErrorAfterTheAck_SetsTheModeUnknownAndRaisesTheIssue()
+    {
+        var modes = new List<CameraTrackingMode>();
+        _camera.OnTrackingModeChange += modes.Add;
+        _camera.SetTracking(CameraTrackingMode.Auto);
+        _client.ResponseByteHandlers!.Invoke([0x90, 0x41, 0xFF]);
+
+        _client.ResponseByteHandlers!.Invoke([0x90, 0x61, 0x41, 0xFF]);
+
+        Assert.Equal([CameraTrackingMode.Auto, CameraTrackingMode.Unknown], modes);
+        Assert.Equal("rejected-command:set tracking", Assert.Single(_camera.GetOngoingIssues()).Key);
+    }
+
+    [Fact]
+    public void SetTracking_TheCurrentModeRejectedWithoutAnAck_LeavesTheMode()
+    {
+        _camera.SetTracking(CameraTrackingMode.Auto);
+        _client.ResponseByteHandlers!.Invoke([0x90, 0x41, 0xFF, 0x90, 0x51, 0xFF]);
+
+        _camera.SetTracking(CameraTrackingMode.Auto);
+        _client.ResponseByteHandlers!.Invoke([0x90, 0x60, 0x03, 0xFF]);
+
+        Assert.Equal(CameraTrackingMode.Auto, _camera.TrackingMode);
+        Assert.Equal("rejected-command:set tracking", Assert.Single(_camera.GetOngoingIssues()).Key);
+    }
+
+    [Fact]
+    public void SetTracking_ErrorAfterTheModeHasMovedOn_LeavesTheNewMode()
+    {
+        _camera.SetTracking(CameraTrackingMode.Auto);
+        _client.ResponseByteHandlers!.Invoke([0x90, 0x41, 0xFF]);
+        _camera.ZoomStop();
+
+        _client.ResponseByteHandlers!.Invoke([0x90, 0x61, 0x41, 0xFF]);
+
+        Assert.Equal(CameraTrackingMode.Disabled, _camera.TrackingMode);
+        Assert.Equal("rejected-command:set tracking", Assert.Single(_camera.GetOngoingIssues()).Key);
     }
 
     [Fact]

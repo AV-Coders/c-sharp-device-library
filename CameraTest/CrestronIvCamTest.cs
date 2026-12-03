@@ -270,7 +270,7 @@ public class CrestronIvCamI12Test
 
         Assert.Equal(CameraTrackingMode.Unknown, _camera.TrackingMode);
         Assert.Contains(_camera.Events,
-            e => e.Type == EventType.Error && e.Info == "Unable to start tracking: Command buffer full");
+            e => e.Type == EventType.Error && e.Info == "Unable to set tracking: Command buffer full");
     }
 
     [Fact]

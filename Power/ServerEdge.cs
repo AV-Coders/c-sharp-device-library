@@ -190,7 +190,7 @@ public class ServerEdgePdu: Pdu, IDisposable
     {
         _lastReply = NoReply;
         await _restClient.Get(_statusUri);
-        if (CommunicationState == CommunicationState.Okay)
+        if (IsAnswering())
             return true;
         using (PushProperties(nameof(ReadStatus)))
             LogWarning("Not sending the {Command} command for outlet {Outlet}, the status page could not be read: {Reply}",
@@ -202,7 +202,7 @@ public class ServerEdgePdu: Pdu, IDisposable
     {
         _lastReply = NoReply;
         await _restClient.Get(mask);
-        if (CommunicationState == CommunicationState.Okay)
+        if (IsAnswering())
             return true;
         using (PushProperties(nameof(SendCommand)))
             LogWarning("The {Command} command for {Target} failed: {Reply}", command, target, _lastReply);

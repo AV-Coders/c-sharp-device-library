@@ -832,7 +832,7 @@ public class SonyViscaSerialTest
     }
 
     [Fact]
-    public void HandleResponse_ErrorForACommandWithNoDescription_ReportsTheGenericErrorUnderItsTriggerId()
+    public void HandleResponse_ErrorForAZoom_ReportsItUnderItsTriggerId()
     {
         var zoomId = Trigger.Start();
         _viscaCamera.ZoomIn();
@@ -840,7 +840,7 @@ public class SonyViscaSerialTest
 
         _mockClient.Object.ResponseByteHandlers!.Invoke([0x90, 0x61, 0x41, 0xFF]);
 
-        var error = Assert.Single(_viscaCamera.Events, e => e.Info == "Command not executable");
+        var error = Assert.Single(_viscaCamera.Events, e => e.Info == "Unable to zoom: Command not executable");
         Assert.Equal(zoomId, error.Context[LogBase.TriggerIdProperty]);
     }
 
@@ -1284,7 +1284,7 @@ public class SonyViscaIpTest
     }
 
     [Fact]
-    public async Task HandleResponse_ErrorForACommandReusingAnUnansweredInquirySequenceNumber_ReportsTheGenericError()
+    public async Task HandleResponse_ErrorForACommandReusingAnUnansweredInquirySequenceNumber_ReportsTheCommand()
     {
         var client = new ConnectedClient();
         var camera = new SonyVisca(client, true, "Test Camera", new Dictionary<int, string>());
@@ -1294,8 +1294,10 @@ public class SonyViscaIpTest
 
         client.ResponseByteHandlers!.Invoke([0x01, 0x11, 0x00, 0x04, 0xFF, 0xFF, 0xFF, 0x00, 0x90, 0x61, 0x41, 0xFF]);
 
+        Assert.Single(camera.Events,
+            e => e.Type == EventType.Error && e.Info.StartsWith("Unable to"));
         Assert.Contains(camera.Events,
-            e => e.Type == EventType.Error && e.Info == "Command not executable");
+            e => e.Type == EventType.Error && e.Info == "Unable to zoom: Command not executable");
     }
 
     [Theory]
@@ -1992,5 +1994,5 @@ internal class RecallDuringPollCamera(CommunicationClient client)
 internal class LongCommandCamera(CommunicationClient client)
     : SonyVisca(client, true, "Test Camera", new Dictionary<int, string>())
 {
-    public void SendLongCommand(int length) => SendCommand(new byte[length]);
+    public void SendLongCommand(int length) => SendCommand(new byte[length], new ControlCommand("long command"));
 }

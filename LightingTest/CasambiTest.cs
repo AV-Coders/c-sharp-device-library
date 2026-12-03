@@ -793,7 +793,7 @@ public class CasambiNetworkTest : CasambiTestBase
 
         Receive(PeerOnlineInvented);
         Assert.Null(Ongoing("gateway"));
-        Assert.Equal(CommunicationState.Okay, _network.CommunicationState);
+        Assert.Equal(CommunicationState.Degraded, _network.CommunicationState);
         Assert.Equal(PeerOnlineInvented, Detail("Last Peer Change"));
     }
 
@@ -821,7 +821,7 @@ public class CasambiNetworkTest : CasambiTestBase
         Time.Advance(TimeSpan.FromSeconds(30));
 
         Assert.Null(Ongoing("gateway"));
-        Assert.Equal(CommunicationState.Okay, _network.CommunicationState);
+        Assert.Equal(CommunicationState.Degraded, _network.CommunicationState);
     }
 
     [Fact]
@@ -834,7 +834,7 @@ public class CasambiNetworkTest : CasambiTestBase
         Time.Advance(TimeSpan.FromSeconds(30));
 
         Assert.Null(Ongoing("gateway"));
-        Assert.Equal(CommunicationState.Okay, _network.CommunicationState);
+        Assert.Equal(CommunicationState.Degraded, _network.CommunicationState);
     }
 
     [Fact]

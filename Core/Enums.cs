@@ -15,7 +15,8 @@ public enum CommunicationState
     Error,
     NotConnected,
     NotResponding,
-    SendOnly
+    SendOnly,
+    Degraded
 }
 public enum ConnectionState
 {

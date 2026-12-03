@@ -23,9 +23,15 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
     private readonly object _stateLock = new();
     private readonly Queue<Action> _stateNotifications = new();
     private bool _notifying;
+    private bool _degradingIssueOpen;
+    private CommunicationState _announcedState = CommunicationState.Unknown;
+    private string _stateIssueKey = CommunicationIssueKey;
+    private string _stateReason = DefaultCommunicationError;
     private int _unansweredPolls;
     private bool _reconnectingAfterSilence;
     private bool _deviceSendsResponses = true;
+    private readonly Dictionary<string, IssueSeverity> _rejectionSeverities = new();
+    private readonly Dictionary<ControlCommand, string> _rejectedCommands = new();
 
     public PowerState PowerState
     {
@@ -57,8 +63,18 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
 
     public CommunicationState CommunicationState
     {
-        get => _communicationState;
+        get
+        {
+            lock (_stateLock)
+                return Shown(_communicationState);
+        }
         protected set => SetCommunicationState(value, CommunicationIssueKey, DefaultCommunicationError);
+    }
+
+    public bool IsAnswering()
+    {
+        lock (_stateLock)
+            return _communicationState == CommunicationState.Okay;
     }
 
     protected void ReportCommunicationError(string reason) =>
@@ -75,6 +91,53 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
         Audit.RecordOutcome(triggerId, AuditOutcomeKind.Rejected, Name, $"{command} answered {reply}");
     }
 
+    protected void ReportCommandRejected(string? triggerId, ControlCommand command, string reply)
+    {
+        var message = $"{Name} rejected {command} with {reply}";
+        lock (_stateLock)
+        {
+            if (!_deviceSendsResponses)
+                return;
+            _rejectedCommands[command] = message;
+            var severity = _rejectionSeverities.GetValueOrDefault(command.Action, IssueSeverity.Major);
+            _stateNotifications.Enqueue(() => RaiseRejectionIssue(triggerId, command, message, severity));
+        }
+        NotifyStateChanges();
+        CommunicationState = CommunicationState.Okay;
+        Audit.RecordOutcome(triggerId, AuditOutcomeKind.Rejected, Name, $"{command} answered {reply}");
+    }
+
+    protected void ReportCommandAccepted(ControlCommand command)
+    {
+        lock (_stateLock)
+        {
+            if (!_rejectedCommands.Remove(command))
+                return;
+            _stateNotifications.Enqueue(() => ResolveIssue(RejectionIssueKey(command)));
+        }
+        NotifyStateChanges();
+    }
+
+    public void SetRejectionSeverity(string action, IssueSeverity severity)
+    {
+        var triggerId = Trigger.Id;
+        lock (_stateLock)
+        {
+            _rejectionSeverities[action] = severity;
+            foreach (var (command, message) in _rejectedCommands.Where(rejected => rejected.Key.Action == action))
+                _stateNotifications.Enqueue(() => RaiseRejectionIssue(triggerId, command, message, severity));
+        }
+        NotifyStateChanges();
+    }
+
+    private void RaiseRejectionIssue(string? triggerId, ControlCommand command, string message, IssueSeverity severity)
+    {
+        using (Trigger.Resume(triggerId))
+            RaiseOngoingIssue(RejectionIssueKey(command), message, severity);
+    }
+
+    private static string RejectionIssueKey(ControlCommand command) => $"{RejectedCommandIssueKey}:{command}";
+
     public bool DeviceSendsResponses
     {
         get => _deviceSendsResponses;
@@ -86,7 +149,12 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
                     return;
                 _deviceSendsResponses = value;
                 if (!value)
+                {
                     _unansweredPolls = 0;
+                    foreach (var command in _rejectedCommands.Keys)
+                        _stateNotifications.Enqueue(() => ResolveIssue(RejectionIssueKey(command)));
+                    _rejectedCommands.Clear();
+                }
             }
             FollowConnectionState(CommunicationClient.ConnectionState);
         }
@@ -125,14 +193,40 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
             return;
         if (value is CommunicationState.Okay or CommunicationState.NotAttempted or CommunicationState.Error)
             _unansweredPolls = 0;
+        _stateIssueKey = issueKey;
+        _stateReason = reason;
         if (value == _communicationState)
         {
             if (value is CommunicationState.Error or CommunicationState.NotResponding)
                 _stateNotifications.Enqueue(() => RaiseCommunicationIssue(issueKey, reason));
             return;
         }
+        var shownBefore = Shown(_communicationState);
         _communicationState = value;
-        _stateNotifications.Enqueue(() => AnnounceCommunicationState(value, issueKey, reason));
+        if (Shown(value) != shownBefore)
+            _stateNotifications.Enqueue(AnnounceCommunicationState);
+    }
+
+    private CommunicationState Shown(CommunicationState state) =>
+        _degradingIssueOpen && state is CommunicationState.Okay or CommunicationState.SendOnly ? CommunicationState.Degraded : state;
+
+    protected override void OnIssuesChanged()
+    {
+        try
+        {
+            lock (_stateLock)
+            {
+                var shownBefore = Shown(_communicationState);
+                _degradingIssueOpen = GetOngoingIssues().Any(issue => issue.Severity != IssueSeverity.Minor && issue.Key != CommunicationIssueKey);
+                if (Shown(_communicationState) != shownBefore)
+                    _stateNotifications.Enqueue(AnnounceCommunicationState);
+            }
+            NotifyStateChanges();
+        }
+        catch (Exception e)
+        {
+            LogException(e, "A CommunicationState handler threw an exception");
+        }
     }
 
     private void NotifyStateChanges()
@@ -170,15 +264,27 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
         }
     }
 
-    private void AnnounceCommunicationState(CommunicationState value, string issueKey, string reason)
+    private void AnnounceCommunicationState()
     {
+        CommunicationState value;
+        string issueKey;
+        string reason;
+        lock (_stateLock)
+        {
+            value = Shown(_communicationState);
+            if (value == _announcedState)
+                return;
+            _announcedState = value;
+            issueKey = _stateIssueKey;
+            reason = _stateReason;
+        }
         AddEvent(EventType.DriverState, value.ToString());
         switch (value)
         {
             case CommunicationState.Error or CommunicationState.NotResponding:
                 RaiseCommunicationIssue(issueKey, reason);
                 break;
-            case CommunicationState.Okay or CommunicationState.NotAttempted or CommunicationState.NotConnected or CommunicationState.SendOnly:
+            case CommunicationState.Okay or CommunicationState.NotAttempted or CommunicationState.NotConnected or CommunicationState.SendOnly or CommunicationState.Degraded:
                 ResolveIssue(CommunicationIssueKey);
                 break;
         }

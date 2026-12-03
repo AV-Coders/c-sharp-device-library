@@ -60,7 +60,7 @@ Commands are fire-and-forget: the hub returns as soon as the work is queued, and
 | Field | Integers |
 | --- | --- |
 | `powerState`, `desiredPowerState` | 0 Unknown, 1 On, 2 Off, 3 Warming, 4 Cooling, 5 Rebooting |
-| `communicationState` | 0 Unknown, 1 NotAttempted, 2 Okay, 3 Error, 4 NotConnected, 5 NotResponding, 6 SendOnly |
+| `communicationState` | 0 Unknown, 1 NotAttempted, 2 Okay, 3 Error, 4 NotConnected, 5 NotResponding, 6 SendOnly, 7 Degraded |
 
 New values are added at the end, so these integers don't change. The `CommunicationState` values are described in the repository's `MIGRATION.md`.
 

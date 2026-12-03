@@ -1010,7 +1010,7 @@ public class BiampTtpTest
     }
 
     [Fact]
-    public async Task KeepAlive_ThreeSilentKeepAlives_SetNotResponding_AndAReplySetsOkay()
+    public async Task KeepAlive_ThreeSilentKeepAlives_SetNotResponding_AndAReplyShowsTheOpenQueryIssueAsDegraded()
     {
         var (client, dsp) = CreateConnectedDsp();
         await AnswerTheKeepAliveAfter(_time, client, dsp, TimeSpan.Zero);
@@ -1021,7 +1021,8 @@ public class BiampTtpTest
 
         client.ResponseHandlers?.Invoke($"{TesiraReplies.NoFaults}\r\n");
 
-        Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
+        Assert.Equal(CommunicationState.Degraded, dsp.CommunicationState);
+        Assert.Equal(IssueSeverity.Major, Assert.Single(dsp.GetOngoingIssues(), i => i.Key == "unanswered-query").Severity);
     }
 
     [Fact]

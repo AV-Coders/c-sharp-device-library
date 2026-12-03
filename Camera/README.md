@@ -53,7 +53,30 @@ Without IP headers (serial, or raw TCP such as the IV-CAM's port 5500) there is 
 
 ### A camera that stops answering
 
-Both modes count polls that got no reply at all from the camera. After 3 in a row, the next poll sets communication to `NotResponding`, which raises the Critical `communication` issue "No reply to the last 3 polls". The next reply sets communication back to `Okay`. Polling carries on unchanged. While communication is in `Error` or `NotResponding`, the version and pan/tilt status read issues aren't raised as well.
+Both modes count polls that got no reply at all from the camera. After 3 in a row, the next poll sets communication to `NotResponding`, which raises the Critical `communication` issue "No reply to the last 3 polls". The next reply sets communication back to `Okay`, or `Degraded` while a Major or Critical issue is open. Polling carries on unchanged. While communication is in `Error` or `NotResponding`, the version and pan/tilt status read issues aren't raised as well.
+
+### Rejected commands
+
+Every control command on `SonyVisca` and the drivers built on it has an action, published as a constant so a room program can name it:
+
+| Driver | Actions |
+| --- | --- |
+| `SonyVisca`, `AverVisca`, `CrestronIvCam`, `CrestronIvCamI12` | `PowerAction`, `ZoomAction`, `PanTiltAction`, `FocusAction`, `RecallPresetAction`, `SavePresetAction` |
+| `ITrackingCamera` (`AverVisca`, `CrestronIvCamI12`) | `ITrackingCamera.SetTrackingAction` |
+| `CrestronIvCamI12` | `SelectCameraAction`, `SetIntelligentSwitchingAction`, `SetCompanionCameraAction`, `ClearCompanionCamerasAction` |
+
+A command is its action plus what it acts on, never the value: recall and save preset act on the preset's name (its number when `PresetNames` has none), set companion camera on the companion's number, and the rest on nothing. So "recall preset Narrow" and "recall preset Wide" are two commands, while zoom in, zoom out and zoom stop are all "zoom".
+
+- An error reply to a control command raises an ongoing issue under `rejected-command:<command>`, for example `rejected-command:recall preset Narrow`: "<camera name> rejected recall preset Narrow with Command not executable (90-61-41-FF)". The same command rejected again keeps the one issue.
+- While replies are on, only that command's completion resolves it, not its ACK, and not any other command, poll or reconnect. Recalling Wide leaves a rejected Narrow open; recalling Narrow to completion resolves it.
+- The issue is Major unless the room program changes it per action: `camera.SetRejectionSeverity(SonyVisca.RecallPresetAction, IssueSeverity.Minor)` makes every preset recall's rejection Minor, including any already open.
+- While a Major or Critical issue is open, communication shows `Degraded` in place of `Okay` (or `SendOnly`). That includes the pan/tilt faults below. A Minor rejection leaves it `Okay`.
+- A recall rejected after its ACK clears the preset (`LastRecalledPreset` becomes `CameraBase.NoActivePreset` and `OnPresetCleared` fires) when that preset is still the last one recalled. An `AverVisca.SetTracking` rejected after its ACK likewise sets `TrackingMode` to `Unknown` when the mode is still the one it asked for. A command rejected without an ACK changes nothing, since the ACK is what applied the state.
+- `CrestronIvCamI12` undoes nothing on a rejection: its poll reads tracking, intelligent switching, the active camera and the companion addresses back from the camera.
+- A rejected command raises its issue before communication is set to `Okay`, so a camera coming back from `NotResponding` with a Major rejection goes straight to `Degraded`.
+- Setting `DeviceSendsResponses` to false resolves every open rejection issue, and none is raised while it stays false, since no reply could confirm those commands again.
+- An error that matches no waiting command raises the momentary `rejected-command` issue "The camera rejected a command with <reply>".
+- An error reply to an inquiry (the power poll, or an IV-CAM-I12 query) raises no issue. It's logged and added as an `Unable to query …` event. A syntax error to the version or pan/tilt status inquiry shows `Not supported`, as described under How `SonyVisca` matches replies. Any other error to either counts as a missed reply, and the 3rd in a row raises the Minor `version-read` or `pan-tilt-status-read` issue (`MissedReply`).
 
 ### Pan/tilt status
 

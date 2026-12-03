@@ -4,6 +4,17 @@ namespace AVCoders.Camera;
 
 public class SonyVisca : CameraBase, IDisposable
 {
+    public const string PowerAction = "power";
+    public const string ZoomAction = "zoom";
+    public const string PanTiltAction = "pan/tilt";
+    public const string FocusAction = "focus";
+    public const string RecallPresetAction = "recall preset";
+    public const string SavePresetAction = "save preset";
+    private static readonly ControlCommand PowerCommand = new(PowerAction);
+    private static readonly ControlCommand ZoomCommand = new(ZoomAction);
+    private static readonly ControlCommand PanTiltCommand = new(PanTiltAction);
+    private static readonly ControlCommand FocusCommand = new(FocusAction);
+
     private enum PayloadType
     {
         ViscaCommand, ViscaInquiry
@@ -78,11 +89,11 @@ public class SonyVisca : CameraBase, IDisposable
     private static readonly byte[][] ReplyHeaders = [[0x01, 0x11], [0x02, 0x01]];
     private readonly ThreadWorker _pollWorker;
     private bool _disposed;
-    private abstract record PendingRequest(byte[] Bytes, string? Description, string? TriggerId);
-    private sealed record PendingCommand(byte[] Bytes, string? Description, Action? OnCompleted, string? TriggerId)
-        : PendingRequest(Bytes, Description, TriggerId);
+    private abstract record PendingRequest(byte[] Bytes, string? TriggerId);
+    private sealed record PendingCommand(byte[] Bytes, ControlCommand Command, Action? OnCompleted, Action? OnRejected, string? TriggerId)
+        : PendingRequest(Bytes, TriggerId);
     private sealed record PendingInquiry(byte[] Bytes, string Description, int ReplyLength, Action<byte[]> OnReply,
-        Action<byte[]>? OnError, string? TriggerId) : PendingRequest(Bytes, Description, TriggerId);
+        Action<byte[]>? OnError, string? TriggerId) : PendingRequest(Bytes, TriggerId);
 
     private readonly object _pendingLock = new();
     private readonly Dictionary<byte, PendingCommand> _pendingCommands = new Dictionary<byte, PendingCommand>();
@@ -457,7 +468,7 @@ public class SonyVisca : CameraBase, IDisposable
     }
 
     /// <returns>Whether the command was handed to the transport.</returns>
-    protected bool SendCommand(byte[] bytes, string? description = null, Action? onCompleted = null)
+    protected bool SendCommand(byte[] bytes, ControlCommand command, Action? onCompleted = null, Action? onRejected = null)
     {
         if (!CameraIdIsValid)
         {
@@ -466,7 +477,7 @@ public class SonyVisca : CameraBase, IDisposable
         }
         try
         {
-            var pending = new PendingCommand(bytes, description, onCompleted, Trigger.Id);
+            var pending = new PendingCommand(bytes, command, onCompleted, onRejected, Trigger.Id);
             if (_useIpHeaders)
             {
                 byte sequenceNumber;
@@ -474,10 +485,7 @@ public class SonyVisca : CameraBase, IDisposable
                 {
                     sequenceNumber = _sequenceNumber++;
                     _pendingInquiriesBySequence.Remove(sequenceNumber);
-                    if (description == null)
-                        _pendingCommands.Remove(sequenceNumber);
-                    else
-                        _pendingCommands[sequenceNumber] = pending;
+                    _pendingCommands[sequenceNumber] = pending;
                 }
                 CommunicationClient.Send(PayloadWithIpHeader(PayloadType.ViscaCommand, sequenceNumber, bytes));
             }
@@ -556,7 +564,7 @@ public class SonyVisca : CameraBase, IDisposable
 
     private void SetPower(PowerState state, byte code)
     {
-        var sent = SendCommand([_header, 0x01, 0x04, 0x00, code, CommandFooter]);
+        var sent = SendCommand([_header, 0x01, 0x04, 0x00, code, CommandFooter], PowerCommand);
         DesiredPowerState = state;
         if (DeviceSendsResponses || !sent)
             return;
@@ -568,7 +576,7 @@ public class SonyVisca : CameraBase, IDisposable
     {
         using (PushProperties("DoZoomStop"))
         {
-            SendCommand([_header, 0x01, 0x04, 0x07, 0x00, CommandFooter]);
+            SendCommand([_header, 0x01, 0x04, 0x07, 0x00, CommandFooter], ZoomCommand);
             LogVerbose("Zoom Stop");
         }
     }
@@ -577,7 +585,7 @@ public class SonyVisca : CameraBase, IDisposable
     {
         using (PushProperties("ZoomIn"))
         {
-            SendCommand([_header, 0x01, 0x04, 0x07, _zoomInSpeed, CommandFooter]);
+            SendCommand([_header, 0x01, 0x04, 0x07, _zoomInSpeed, CommandFooter], ZoomCommand);
             LogVerbose("Zooming In");
         }
     }
@@ -586,7 +594,7 @@ public class SonyVisca : CameraBase, IDisposable
     {
         using (PushProperties("ZoomOut"))
         {
-            SendCommand([_header, 0x01, 0x04, 0x07, _zoomOutSpeed, CommandFooter]);
+            SendCommand([_header, 0x01, 0x04, 0x07, _zoomOutSpeed, CommandFooter], ZoomCommand);
             LogVerbose("Zooming Out");
         }
     }
@@ -595,7 +603,7 @@ public class SonyVisca : CameraBase, IDisposable
     {
         using (PushProperties("DoPanTiltStop"))
         {
-            SendCommand([_header, 0x01, 0x06, 0x01, _panSpeed, _tiltSpeed, 0x03, 0x03, CommandFooter]);
+            SendCommand([_header, 0x01, 0x06, 0x01, _panSpeed, _tiltSpeed, 0x03, 0x03, CommandFooter], PanTiltCommand);
             LogVerbose("PTZ Stop");
         }
     }
@@ -604,7 +612,7 @@ public class SonyVisca : CameraBase, IDisposable
     {
         using (PushProperties("PanTiltUp"))
         {
-            SendCommand([_header, 0x01, 0x06, 0x01, _panSpeed, _tiltSpeed, 0x03, 0x01, CommandFooter]);
+            SendCommand([_header, 0x01, 0x06, 0x01, _panSpeed, _tiltSpeed, 0x03, 0x01, CommandFooter], PanTiltCommand);
             LogVerbose("PTZ Up");
         }
     }
@@ -613,7 +621,7 @@ public class SonyVisca : CameraBase, IDisposable
     {
         using (PushProperties("PanTiltDown"))
         {
-            SendCommand([_header, 0x01, 0x06, 0x01, _panSpeed, _tiltSpeed, 0x03, 0x02, CommandFooter]);
+            SendCommand([_header, 0x01, 0x06, 0x01, _panSpeed, _tiltSpeed, 0x03, 0x02, CommandFooter], PanTiltCommand);
             LogVerbose("PTZ Down");
         }
     }
@@ -622,7 +630,7 @@ public class SonyVisca : CameraBase, IDisposable
     {
         using (PushProperties("PanTiltLeft"))
         {
-            SendCommand([_header, 0x01, 0x06, 0x01, _panSpeed, _tiltSpeed, 0x01, 0x03, CommandFooter]);
+            SendCommand([_header, 0x01, 0x06, 0x01, _panSpeed, _tiltSpeed, 0x01, 0x03, CommandFooter], PanTiltCommand);
             LogVerbose("PTZ Left");
         }
     }
@@ -631,7 +639,7 @@ public class SonyVisca : CameraBase, IDisposable
     {
         using (PushProperties("PanTiltRight"))
         {
-            SendCommand([_header, 0x01, 0x06, 0x01, _panSpeed, _tiltSpeed, 0x02, 0x03, CommandFooter]);
+            SendCommand([_header, 0x01, 0x06, 0x01, _panSpeed, _tiltSpeed, 0x02, 0x03, CommandFooter], PanTiltCommand);
             LogVerbose("PTZ Right");
         }
     }
@@ -645,14 +653,21 @@ public class SonyVisca : CameraBase, IDisposable
             if (!IsValidPreset(presetNumber))
                 return;
             var presetName = PresetNames.TryGetValue(presetNumber, out var name) ? name : presetNumber.ToString();
+            var confirmed = false;
             void Confirm()
             {
+                confirmed = true;
                 LastRecalledPreset = presetNumber;
                 AddEvent(EventType.Preset, $"Preset {presetName} recalled");
             }
+            void Reject()
+            {
+                if (confirmed && LastRecalledPreset == presetNumber)
+                    ClearPreset();
+            }
             var sendsResponses = DeviceSendsResponses;
             var sent = SendCommand([_header, 0x01, 0x04, 0x3f, 0x02, (byte)presetNumber, CommandFooter],
-                $"recall preset {presetName}", sendsResponses ? Confirm : null);
+                new ControlCommand(RecallPresetAction, presetName), sendsResponses ? Confirm : null, Reject);
             if (!sendsResponses && sent)
                 Confirm();
         }
@@ -665,7 +680,7 @@ public class SonyVisca : CameraBase, IDisposable
             if (!IsValidPreset(presetNumber))
                 return;
             var presetName = PresetNames.TryGetValue(presetNumber, out var name) ? name : presetNumber.ToString();
-            SendCommand([_header, 0x01, 0x04, 0x3f, 0x01, (byte)presetNumber, CommandFooter], $"save preset {presetName}");
+            SendCommand([_header, 0x01, 0x04, 0x3f, 0x01, (byte)presetNumber, CommandFooter], new ControlCommand(SavePresetAction, presetName));
             AddEvent(EventType.Preset, $"Preset {presetName} saved");
         }
     }
@@ -767,15 +782,16 @@ public class SonyVisca : CameraBase, IDisposable
             return;
         }
 
-        CommunicationState = CommunicationState.Okay;
         var socket = (byte)(payload[1] & SocketMask);
         switch (payload[1] & 0xF0)
         {
             case 0x40:
+                CommunicationState = CommunicationState.Okay;
                 InvokePendingCallback(socket, sequenceNumber);
                 LogVerbose("Command acknowledged");
                 break;
             case 0x50:
+                CommunicationState = CommunicationState.Okay;
                 if (payload.Length == 3)
                 {
                     CompletePendingCommand(socket, sequenceNumber);
@@ -785,28 +801,48 @@ public class SonyVisca : CameraBase, IDisposable
                 AnswerPendingInquiry(payload, sequenceNumber);
                 break;
             case 0x60:
-                var errorMessage = ErrorText(payload);
-                var failed = ConsumeFailedRequest(socket, sequenceNumber);
-                if (failed?.Description is { } description)
-                    errorMessage = $"Unable to {description}: {errorMessage}";
-                using (Trigger.Resume(failed?.TriggerId))
-                using (PushProperties("ProcessViscaPayload"))
-                {
-                    if (failed?.OnError is { } onError)
-                    {
-                        Audit.RecordOutcome(failed?.TriggerId, AuditOutcomeKind.Rejected, Name, $"{errorMessage} ({BitConverter.ToString(payload)})");
-                        onError(payload);
-                        break;
-                    }
-                    LogError("The camera reported an error: {error} ({response})", errorMessage, BitConverter.ToString(payload));
-                    AddEvent(EventType.Error, errorMessage);
-                    ReportRejected(failed?.TriggerId, "The camera", failed?.Description ?? "a command",
-                        $"{ErrorText(payload)} ({BitConverter.ToString(payload)})");
-                }
+                HandleErrorReply(payload, ConsumeFailedRequest(socket, sequenceNumber));
                 break;
             default:
+                CommunicationState = CommunicationState.Okay;
                 LogWarning("Unhandled response {response}", BitConverter.ToString(payload));
                 break;
+        }
+    }
+
+    private void HandleErrorReply(byte[] payload, PendingRequest? failed)
+    {
+        var error = ErrorText(payload);
+        var reply = $"{error} ({BitConverter.ToString(payload)})";
+        using (Trigger.Resume(failed?.TriggerId))
+        using (PushProperties("HandleErrorReply"))
+        {
+            switch (failed)
+            {
+                case PendingInquiry { OnError: { } onError } inquiry:
+                    CommunicationState = CommunicationState.Okay;
+                    Audit.RecordOutcome(inquiry.TriggerId, AuditOutcomeKind.Rejected, Name, $"Unable to {inquiry.Description}: {reply}");
+                    onError(payload);
+                    break;
+                case PendingInquiry inquiry:
+                    CommunicationState = CommunicationState.Okay;
+                    LogError("The camera reported an error: {error} ({response})", $"Unable to {inquiry.Description}: {error}", BitConverter.ToString(payload));
+                    AddEvent(EventType.Error, $"Unable to {inquiry.Description}: {error}");
+                    Audit.RecordOutcome(inquiry.TriggerId, AuditOutcomeKind.Rejected, Name, $"{inquiry.Description} answered {reply}");
+                    break;
+                case PendingCommand command:
+                    LogError("The camera reported an error: {error} ({response})", $"Unable to {command.Command}: {error}", BitConverter.ToString(payload));
+                    AddEvent(EventType.Error, $"Unable to {command.Command}: {error}");
+                    ReportCommandRejected(command.TriggerId, command.Command, reply);
+                    command.OnRejected?.Invoke();
+                    break;
+                default:
+                    CommunicationState = CommunicationState.Okay;
+                    LogError("The camera reported an error: {error} ({response})", error, BitConverter.ToString(payload));
+                    AddEvent(EventType.Error, error);
+                    ReportRejected(null, "The camera", "a command", reply);
+                    break;
+            }
         }
     }
 
@@ -849,7 +885,10 @@ public class SonyVisca : CameraBase, IDisposable
                 return;
             using (Trigger.Resume(pending.TriggerId))
             using (PushProperties("CompletePendingCommand"))
+            {
                 pending.OnCompleted?.Invoke();
+                ReportCommandAccepted(pending.Command);
+            }
         }
     }
 
@@ -896,27 +935,21 @@ public class SonyVisca : CameraBase, IDisposable
         }
     }
 
-    private (string? Description, string? TriggerId, Action<byte[]>? OnError)? ConsumeFailedRequest(byte socket, byte? sequenceNumber)
+    private PendingRequest? ConsumeFailedRequest(byte socket, byte? sequenceNumber)
     {
         lock (_pendingLock)
         {
+            if (!DeviceSendsResponses)
+                return null;
             if (sequenceNumber is { } sequence)
             {
                 if (_pendingCommands.Remove(sequence, out var command))
-                    return (command.Description, command.TriggerId, null);
-                if (_pendingInquiriesBySequence.Remove(sequence, out var inquiry))
-                    return (inquiry.Description, inquiry.TriggerId, inquiry.OnError);
-                return null;
+                    return command;
+                return _pendingInquiriesBySequence.Remove(sequence, out var inquiry) ? inquiry : null;
             }
-            var failed = socket == 0
+            return socket == 0
                 ? _sent.TakeError()?.Command
                 : TakeExecutingCommand(socket) ?? _sent.TakeError(request => request is PendingCommand)?.Command;
-            return failed switch
-            {
-                PendingInquiry failedInquiry => (failedInquiry.Description, failedInquiry.TriggerId, failedInquiry.OnError),
-                PendingCommand failedCommand => (failedCommand.Description, failedCommand.TriggerId, null),
-                _ => null
-            };
         }
     }
 
@@ -932,7 +965,7 @@ public class SonyVisca : CameraBase, IDisposable
 
     public override void SetAutoFocus(PowerState state)
     {
-        SendCommand([_header, 0x01, 0x04, 0x38, (byte)(state == PowerState.On? 0x02 : 0x03), CommandFooter]);
+        SendCommand([_header, 0x01, 0x04, 0x38, (byte)(state == PowerState.On? 0x02 : 0x03), CommandFooter], FocusCommand);
         AddEvent(EventType.Other, $"Auto Focus: {state}");
     }
 

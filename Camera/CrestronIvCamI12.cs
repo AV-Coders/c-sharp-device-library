@@ -8,6 +8,14 @@ public class CrestronIvCamI12 : CrestronIvCam, ITrackingCamera
 {
     public const int UnknownCamera = 0;
     public const int PrimaryCamera = 1;
+    public const string SelectCameraAction = "select camera";
+    public const string SetIntelligentSwitchingAction = "set intelligent switching";
+    public const string SetCompanionCameraAction = "set companion camera";
+    public const string ClearCompanionCamerasAction = "clear companion cameras";
+    private static readonly ControlCommand SetTrackingCommand = new(ITrackingCamera.SetTrackingAction);
+    private static readonly ControlCommand SelectCameraCommand = new(SelectCameraAction);
+    private static readonly ControlCommand SetIntelligentSwitchingCommand = new(SetIntelligentSwitchingAction);
+    private static readonly ControlCommand ClearCompanionCamerasCommand = new(ClearCompanionCamerasAction);
     private const int HomeShotPreset = 0;
     private const int TrackingShotPreset = 1;
     private const byte StartTrackingPreset = 80;
@@ -114,11 +122,10 @@ public class CrestronIvCamI12 : CrestronIvCam, ITrackingCamera
                 return;
             }
             var preset = mode == CameraTrackingMode.Auto ? StartTrackingPreset : PauseTrackingPreset;
-            var description = mode == CameraTrackingMode.Auto ? "start tracking" : "pause tracking";
             void Confirm() => TrackingMode = mode;
             var sendsResponses = DeviceSendsResponses;
             var sent = SendCommand([_header, 0x01, 0x04, 0x3F, 0x02, preset, CommandFooter],
-                description, sendsResponses ? Confirm : null);
+                SetTrackingCommand, sendsResponses ? Confirm : null);
             if (!sendsResponses && sent)
                 Confirm();
         }
@@ -141,7 +148,7 @@ public class CrestronIvCamI12 : CrestronIvCam, ITrackingCamera
             }
             var sendsResponses = DeviceSendsResponses;
             var sent = SendCommand([_header, 0xC2, 0x01, 0x08, (byte)camera, CommandFooter],
-                $"select camera {camera}", sendsResponses ? Confirm : null);
+                SelectCameraCommand, sendsResponses ? Confirm : null);
             if (!sendsResponses && sent)
                 Confirm();
         }
@@ -157,11 +164,10 @@ public class CrestronIvCamI12 : CrestronIvCam, ITrackingCamera
                 return;
             }
             byte function = state == PowerState.On ? (byte)0x08 : (byte)0x0B;
-            var description = state == PowerState.On ? "turn intelligent switching on" : "turn intelligent switching off";
             void Confirm() => IntelligentSwitching = state;
             var sendsResponses = DeviceSendsResponses;
             var sent = SendCommand([_header, 0xC2, 0x01, function, 0x00, CommandFooter],
-                description, sendsResponses ? Confirm : null);
+                SetIntelligentSwitchingCommand, sendsResponses ? Confirm : null);
             if (!sendsResponses && sent)
                 Confirm();
         }
@@ -188,7 +194,7 @@ public class CrestronIvCamI12 : CrestronIvCam, ITrackingCamera
             void Confirm() => UpdateCompanionIp(camera, CompanionIpText(address));
             var sendsResponses = DeviceSendsResponses;
             var sent = SendCommand([_header, 0xC2, 0x01, 0x09, (byte)camera, ..nibbles, CommandFooter],
-                $"set companion camera {camera} to {ipAddress}", sendsResponses ? Confirm : null);
+                new ControlCommand(SetCompanionCameraAction, camera.ToString()), sendsResponses ? Confirm : null);
             if (!sendsResponses && sent)
                 Confirm();
             return true;
@@ -206,7 +212,7 @@ public class CrestronIvCamI12 : CrestronIvCam, ITrackingCamera
             }
             var sendsResponses = DeviceSendsResponses;
             var sent = SendCommand([_header, 0xC2, 0x01, 0x0A, 0x00, CommandFooter],
-                "clear the companion cameras", sendsResponses ? Confirm : null);
+                ClearCompanionCamerasCommand, sendsResponses ? Confirm : null);
             if (!sendsResponses && sent)
                 Confirm();
         }

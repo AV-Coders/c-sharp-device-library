@@ -61,7 +61,7 @@ public abstract class CameraBase(string name, CommunicationClient client, Dictio
 
     public void PanTiltStop() { DoPanTiltStop(); ClearPreset(); }
 
-    private void ClearPreset()
+    protected void ClearPreset()
     {
         if(LastRecalledPreset == NoActivePreset)
             return;
