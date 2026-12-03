@@ -1,3 +1,32 @@
+# Migrating to the release where Display extends DeviceBase
+
+`Display` derives from `DeviceBase` instead of `VolumeControl`, so a display is no longer a
+`VolumeControl`. Its volume is `display.Audio`, a `VolumeControl` whose level and mute commands,
+`SupportsLevel` and `SupportsMute` go to the display's.
+
+```csharp
+// Before
+List<VolumeControl> levels = [display];
+display.SaveLevel();
+display.RestoreLevel();
+
+// After
+List<VolumeControl> levels = [display.Audio];
+display.Audio.SaveLevel();
+display.Audio.RestoreLevel();
+```
+
+`Type`, `SaveLevel` and `RestoreLevel` are on `display.Audio` only. The display keeps `Volume`,
+`MuteState`, `AudioMute`, `VolumeLevelHandlers`, `MuteStateHandlers`, `OnVolumeChanged`,
+`OnMuteStateChanged`, `SupportsLevel`, `SupportsMute` and its volume and mute methods, which read
+and change the same state as `display.Audio`.
+
+A display now matches `DeviceBase` in type checks and patterns. A `switch` with a `Display` arm
+after a `DeviceBase` arm no longer compiles (CS8510 or CS8120): move the `Display` arm above it,
+or delete it when it does the same as the `DeviceBase` arm. An `if`/`else` chain that tests
+`is DeviceBase` first now takes that branch for displays. Code compiled against the old `Display`
+needs rebuilding against this release.
+
 # Migrating to the release where CecDisplay claims active source before standby
 
 `CecDisplay` takes a required `sourcePhysicalAddress` argument after `name`: a function that

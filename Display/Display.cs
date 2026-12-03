@@ -4,37 +4,25 @@ namespace AVCoders.Display;
 
 public delegate void InputHandler(Input input);
 
-public abstract class Display : VolumeControl, IDevice, ICommunicationDevice
+public abstract class Display : DeviceBase
 {
     public IReadOnlyList<Input> SupportedInputs { get; private set; }
-    public readonly CommunicationClient CommunicationClient;
-    CommunicationClient IHasCommunicationClient.CommunicationClient => CommunicationClient;
     public readonly CommandStringFormat CommandStringFormat;
+    private readonly DisplayAudio _audio;
     private Input _input = Input.Unknown;
     private Input _desiredInput = Input.Unknown;
-    private PowerState _powerState = PowerState.Unknown;
-    private PowerState _desiredPowerState = PowerState.Unknown;
-    private CommunicationState _communicationState = CommunicationState.Unknown;
     private MuteState _videoMute = MuteState.Unknown;
     public readonly Input? DefaultInput;
-    public CommunicationStateHandler? CommunicationStateHandlers;
-    public PowerStateHandler? PowerStateHandlers;
-    public PowerStateHandler? DesiredPowerStateHandlers;
     public InputHandler? InputHandlers;
     public InputHandler? DesiredInputHandlers;
     public MuteStateHandler? VideoMuteHandlers;
-    public event Action<PowerState>? OnPowerStateChanged;
-    public event Action<PowerState>? OnDesiredPowerStateChanged;
     public event Action<Input>? OnInputChanged;
     public event Action<Input>? OnDesiredInputChanged;
     public event Action<MuteState>? OnVideoMuteChanged;
-    public event Action<CommunicationState>? OnCommunicationStateChanged;
     public event Action<IReadOnlyList<Input>>? OnSupportedInputsChanged;
     protected MuteState DesiredAudioMute = MuteState.Unknown;
     protected MuteState DesiredVideoMute = MuteState.Unknown;
-    protected const string PowerStateIssueKey = "power-state";
     protected const string InputIssueKey = "input";
-    protected const string CommunicationIssueKey = "communication";
     protected const int MaxTransitionPolls = 5;
     protected const int DefaultPollSeconds = 23;
     private const int MinVolume = 0;
@@ -52,13 +40,16 @@ public abstract class Display : VolumeControl, IDevice, ICommunicationDevice
     }
 
     private protected Display(List<Input> supportedInputs, string name, Input? defaultInput, CommunicationClient communicationClient, CommandStringFormat commandStringFormat, int pollTime, TimeProvider? timeProvider)
-        : base(name, VolumeType.Speaker)
+        : base(name, communicationClient)
     {
+        _audio = new DisplayAudio(this);
+        _audio.VolumeLevelHandlers += x => AddEvent(EventType.Volume, x.ToString());
+        _audio.MuteStateHandlers += x => AddEvent(EventType.Volume, $"Mute: {x.ToString()}");
         SupportedInputs = supportedInputs;
         DefaultInput = defaultInput;
-        CommunicationClient = communicationClient;
         CommandStringFormat = commandStringFormat;
         TimeProvider = timeProvider ?? TimeProvider.System;
+        CommunicationClient.ConnectionStateHandlers -= HandleRequestedDisconnect;
         CommunicationClient.ConnectionStateHandlers += x => AddEvent(EventType.Connection, x.ToString());
         CommunicationClient.ConnectionStateHandlers += HandleConnectionState;
         CommunicationClient.ConnectionStateHandlers += HandleRequestedDisconnect;
@@ -67,14 +58,49 @@ public abstract class Display : VolumeControl, IDevice, ICommunicationDevice
         _pollStartTimer = TimeProvider.CreateTimer(_ => RestartPolling(), null, PollStartDelay, Timeout.InfiniteTimeSpan);
     }
 
-    protected abstract void HandleConnectionState(ConnectionState connectionState);
+    public VolumeControl Audio => _audio;
 
-    private void HandleRequestedDisconnect(ConnectionState connectionState)
+    public int Volume
     {
-        if (CommunicationClient.DesiredConnectionState != ConnectionState.Disconnected)
-            return;
-        CommunicationState = CommunicationState.NotAttempted;
+        get => _audio.Volume;
+        protected set => _audio.ReportVolume(value);
     }
+
+    public MuteState MuteState
+    {
+        get => _audio.MuteState;
+        protected set => _audio.ReportMuteState(value);
+    }
+
+    public VolumeLevelHandler? VolumeLevelHandlers
+    {
+        get => _audio.VolumeLevelHandlers;
+        set => _audio.VolumeLevelHandlers = value;
+    }
+
+    public MuteStateHandler? MuteStateHandlers
+    {
+        get => _audio.MuteStateHandlers;
+        set => _audio.MuteStateHandlers = value;
+    }
+
+    public event Action<int>? OnVolumeChanged
+    {
+        add => _audio.OnVolumeChanged += value;
+        remove => _audio.OnVolumeChanged -= value;
+    }
+
+    public event Action<MuteState>? OnMuteStateChanged
+    {
+        add => _audio.OnMuteStateChanged += value;
+        remove => _audio.OnMuteStateChanged -= value;
+    }
+
+    public virtual bool SupportsLevel => true;
+
+    public virtual bool SupportsMute => true;
+
+    protected abstract void HandleConnectionState(ConnectionState connectionState);
 
     protected virtual void RestartPolling() => PollWorker.Restart();
 
@@ -114,34 +140,6 @@ public abstract class Display : VolumeControl, IDevice, ICommunicationDevice
         }
     }
 
-    public PowerState PowerState
-    {
-        get => _powerState;
-        protected set
-        {
-            if(_powerState == value)
-                return;
-            _powerState = value;
-            AddEvent(EventType.Power, value.ToString());
-            PowerStateHandlers?.Invoke(value);
-            OnPowerStateChanged?.Invoke(value);
-        }
-    }
-
-    public PowerState DesiredPowerState
-    {
-        get => _desiredPowerState;
-        protected set
-        {
-            if(_desiredPowerState == value)
-                return;
-            _desiredPowerState = value;
-            AddEvent(EventType.Power, $"Desired power state is now {value.ToString()}");
-            DesiredPowerStateHandlers?.Invoke(value);
-            OnDesiredPowerStateChanged?.Invoke(value);
-        }
-    }
-    
     public MuteState AudioMute
     {
         get => MuteState;
@@ -159,24 +157,6 @@ public abstract class Display : VolumeControl, IDevice, ICommunicationDevice
             AddEvent(EventType.VideoMute, value.ToString());
             VideoMuteHandlers?.Invoke(value);
             OnVideoMuteChanged?.Invoke(value);
-        }
-    }
-
-    public CommunicationState CommunicationState
-    {
-        get => _communicationState;
-        protected set
-        {
-            if(_communicationState == value)
-                return;
-            _communicationState = value;
-            AddEvent(EventType.DriverState,  value.ToString());
-            if (value == CommunicationState.Error)
-                RaiseOngoingIssue(CommunicationIssueKey, "Device communication error", IssueSeverity.Critical);
-            else if (value is CommunicationState.Okay or CommunicationState.NotAttempted)
-                ResolveIssue(CommunicationIssueKey);
-            CommunicationStateHandlers?.Invoke(value);
-            OnCommunicationStateChanged?.Invoke(value);
         }
     }
 
@@ -203,7 +183,7 @@ public abstract class Display : VolumeControl, IDevice, ICommunicationDevice
             }
             RaiseOngoingIssue(PowerStateIssueKey, $"Power is {PowerState}, should be {DesiredPowerState}");
             LogWarning("{Name} has the incorrect power state - Forcing Power", Name);
-            AddEvent(EventType.Power, $"The power state is incorrect, setting to desired power state {_desiredPowerState.ToString()}");
+            AddEvent(EventType.Power, $"The power state is incorrect, setting to desired power state {DesiredPowerState.ToString()}");
             if (DesiredPowerState == PowerState.Off)
             {
                 DoPowerOff();
@@ -251,7 +231,7 @@ public abstract class Display : VolumeControl, IDevice, ICommunicationDevice
             PowerOn();
     }
     
-    public void PowerOn()
+    public sealed override void PowerOn()
     {
         DoPowerOn();
         PowerState = PowerState.On;
@@ -262,7 +242,7 @@ public abstract class Display : VolumeControl, IDevice, ICommunicationDevice
 
     protected abstract void DoPowerOn();
 
-    public void PowerOff()
+    public sealed override void PowerOff()
     {
         DoPowerOff();
         PowerState = PowerState.Off;
@@ -306,13 +286,13 @@ public abstract class Display : VolumeControl, IDevice, ICommunicationDevice
 
     protected abstract void DoSetVolume(int percentage);
 
-    public override void LevelUp(int amount) => SetVolume(Math.Clamp(Volume + amount, MinVolume, MaxVolume));
+    public virtual void LevelUp(int amount) => SetVolume(Math.Clamp(Volume + amount, MinVolume, MaxVolume));
 
-    public override void LevelDown(int amount) => SetVolume(Math.Clamp(Volume - amount, MinVolume, MaxVolume));
+    public virtual void LevelDown(int amount) => SetVolume(Math.Clamp(Volume - amount, MinVolume, MaxVolume));
 
-    public override void SetLevel(int level) => SetVolume(level);
+    public virtual void SetLevel(int level) => SetVolume(level);
 
-    public override void SetAudioMute(MuteState state)
+    public virtual void SetAudioMute(MuteState state)
     {
         using (PushProperties("SetAudioMute"))
         {
@@ -330,7 +310,7 @@ public abstract class Display : VolumeControl, IDevice, ICommunicationDevice
 
     protected abstract void DoSetAudioMute(MuteState state);
 
-    public override void ToggleAudioMute()
+    public virtual void ToggleAudioMute()
     {
         switch (AudioMute)
         {

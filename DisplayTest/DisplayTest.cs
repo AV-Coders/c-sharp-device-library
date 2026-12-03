@@ -86,6 +86,53 @@ public class DisplayTest
     }
 
     [Fact]
+    public void NewDisplay_IsNotAttempted_WithOneDriverStateEvent_AndNoIssues()
+    {
+        var display = new DummyDisplay(new TestClient(), [Input.Hdmi1]);
+
+        Assert.Equal(CommunicationState.NotAttempted, display.CommunicationState);
+        var driverState = Assert.Single(display.Events, e => e.Type == EventType.DriverState);
+        Assert.Equal("NotAttempted", driverState.Info);
+        Assert.Empty(display.GetIssues());
+    }
+
+    [Fact]
+    public void RequestedDisconnect_LogsTheConnectionEvent_BeforeTheNotAttemptedEvent()
+    {
+        var client = new TestClient();
+        var display = new DummyDisplay(client, [Input.Hdmi1]);
+        display.CommunicationErrorResponse();
+
+        client.Disconnect();
+
+        var events = display.Events
+            .Where(e => e.Type is EventType.Connection or EventType.DriverState)
+            .Select(e => $"{e.Type} {e.Info}");
+        Assert.Equal(["DriverState NotAttempted", "DriverState Error", "Connection Disconnected", "DriverState NotAttempted"], events);
+    }
+
+    [Fact]
+    public void CommunicationError_RaisesACriticalCommunicationIssue()
+    {
+        _display.CommunicationErrorResponse();
+
+        var issue = Assert.Single(_display.GetOngoingIssues(), i => i.Key == "communication");
+        Assert.Equal(IssueSeverity.Critical, issue.Severity);
+    }
+
+    [Fact]
+    public void SetVolumeAndMute_LogVolumeEventsOnTheDisplay()
+    {
+        _display.SetVolume(40);
+        _display.SetAudioMute(MuteState.On);
+
+        Assert.Equal(["40", "Mute: On"], _display.Events.Where(e => e.Type == EventType.Volume).Select(e => e.Info));
+        Assert.Equal(
+            _display.Audio.Events.Where(e => e.Type == EventType.Volume).Select(e => e.Info),
+            _display.Events.Where(e => e.Type == EventType.Volume).Select(e => e.Info));
+    }
+
+    [Fact]
     public void DroppedConnection_LeavesTheCommunicationStateAlone()
     {
         var client = new TestClient();
@@ -214,5 +261,72 @@ public class DisplayTest
         videoMuteHandler.Verify(x => x.Invoke(MuteState.On), Times.Once);
         Assert.Equal(MuteState.On, _display.VideoMute);
         Assert.Contains(_display.Events, e => e.Type == EventType.VideoMute && e.Info == "On");
+    }
+
+    [Fact]
+    public void Display_IsADeviceBase()
+    {
+        Assert.IsAssignableFrom<DeviceBase>(_display);
+    }
+
+    [Fact]
+    public void Audio_IsNamedAfterTheDisplay()
+    {
+        Assert.Equal(_display.Name, _display.Audio.Name);
+    }
+
+    [Fact]
+    public void Audio_IsASpeaker()
+    {
+        Assert.Equal(VolumeType.Speaker, _display.Audio.Type);
+    }
+
+    [Fact]
+    public void AudioSetLevel_ReachesTheDriver()
+    {
+        _display.Audio.SetLevel(30);
+
+        _mockClient.Verify(x => x.Send("Volume 30"), Times.Once);
+    }
+
+    [Fact]
+    public void AudioSetAudioMute_ReachesTheDriver()
+    {
+        _display.Audio.SetAudioMute(MuteState.On);
+
+        _mockClient.Verify(x => x.Send("Mute On"), Times.Once);
+    }
+
+    [Fact]
+    public void Audio_AndTheDisplay_ReportTheSameState()
+    {
+        _display.SetVolume(25);
+        _display.SetAudioMute(MuteState.On);
+
+        Assert.Equal(25, _display.Audio.Volume);
+        Assert.Equal(MuteState.On, _display.Audio.MuteState);
+
+        _display.Audio.SetLevel(60);
+        _display.Audio.SetAudioMute(MuteState.Off);
+
+        Assert.Equal(60, _display.Volume);
+        Assert.Equal(MuteState.Off, _display.AudioMute);
+    }
+
+    [Fact]
+    public void AudioSaveLevel_AndRestoreLevel_RoundTrip()
+    {
+        _display.SetVolume(35);
+        _display.SetAudioMute(MuteState.Off);
+        _display.Audio.SaveLevel();
+        _display.SetVolume(80);
+        _display.SetAudioMute(MuteState.On);
+
+        _display.Audio.RestoreLevel();
+
+        Assert.Equal(35, _display.Volume);
+        Assert.Equal(MuteState.Off, _display.AudioMute);
+        _mockClient.Verify(x => x.Send("Volume 35"), Times.Exactly(2));
+        _mockClient.Verify(x => x.Send("Mute Off"), Times.Exactly(2));
     }
 }

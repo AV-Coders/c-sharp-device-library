@@ -20,8 +20,8 @@ is connected:
 ```
 LogBase                     logging + Events/Errors buffer + tracing
  ├─ VolumeControl           volume / mute state
- │   └─ Display             power + input + volume, IDevice          ← concrete drivers
  └─ DeviceBase              power / communication state, IDevice
+     ├─ Display             input + volume, Audio is a VolumeControl ← concrete drivers
      └─ CameraBase / Dsp / VideoMatrix / Conference / ...            ← concrete drivers
                                        │
                                 CommunicationClient                   ← transport

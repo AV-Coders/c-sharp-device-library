@@ -51,6 +51,12 @@ public class PjLinkTest
         _mockClient.Verify(x => x.Send(It.IsAny<string>()), Times.Never);
     }
 
+    [Fact]
+    public void Audio_DoesNotSupportLevel()
+    {
+        Assert.False(_display.Audio.SupportsLevel);
+    }
+
     [Theory]
     [InlineData(MuteState.On, "%1AVMT 21\r")]
     [InlineData(MuteState.Off, "%1AVMT 30\r")]

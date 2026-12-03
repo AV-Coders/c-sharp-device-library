@@ -661,6 +661,17 @@ public class SonySimpleIPControlTest
     }
 
     [Fact]
+    public void AudioSetAudioMute_IsRefusedWhileExternalAudio()
+    {
+        LatchExternalAudio();
+
+        _sonyTv.Audio.SetAudioMute(MuteState.On);
+
+        Assert.Equal(MuteState.Unknown, _sonyTv.Audio.MuteState);
+        Assert.Equal(0, Sent("*SCAMUT"));
+    }
+
+    [Fact]
     public void PowerOn_OnAnAlreadyOnTvKeepsTheExternalAudioLatch()
     {
         LatchExternalAudio();
