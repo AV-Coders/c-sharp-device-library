@@ -52,6 +52,7 @@ public class ExtronSharelinkPro : DeviceBase, IDisposable
 
     private void HandleResponse(string response)
     {
+        CommunicationState = CommunicationState.Okay;
         if (response.StartsWith("SharQ"))
         {
             if (!int.TryParse(response.Substring(5).TrimEnd(), out int stateIndex))
@@ -109,6 +110,7 @@ public class ExtronSharelinkPro : DeviceBase, IDisposable
         if(_client.ConnectionState != ConnectionState.Connected)
             return Task.CompletedTask;
         
+        PollSent();
         WrapAndSendCommand("0TC");
         return Task.CompletedTask;
     }
@@ -155,12 +157,11 @@ public class ExtronSharelinkPro : DeviceBase, IDisposable
             {
                 LogVerbose("Sending {command}", command);
                 _client.Send(command);
-                CommunicationState = CommunicationState.Okay;
             }
             catch (Exception e)
             {
                 LogException(e);
-                CommunicationState = CommunicationState.Error;
+                ReportCommunicationError($"A send failed: {e.Message}");
             }
         }
     }
@@ -212,7 +213,7 @@ public class ExtronSharelinkPro : DeviceBase, IDisposable
         _disposeCancellation.Cancel();
         _client.ResponseHandlers -= HandleResponse;
         _client.ConnectionStateHandlers -= HandleConnectionState;
-        _client.ConnectionStateHandlers -= HandleRequestedDisconnect;
+        _client.ConnectionStateHandlers -= FollowConnectionState;
         Task.Run(_pollWorker.Stop, CancellationToken.None).GetAwaiter().GetResult();
         Task.Run(_connectedUserNotifier.Stop, CancellationToken.None).GetAwaiter().GetResult();
         _disposeCancellation.Dispose();

@@ -112,7 +112,6 @@ public class ThorRf11IqPdu : Pdu
         var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{DefaultUser}:{password}"));
         _restClient.AddDefaultHeader("Authorization", $"Basic {credentials}");
         _restClient.HttpResponseHandlers += HandleResponse;
-        CommunicationState = CommunicationState.Unknown;
 
         for (var channel = 1; channel <= OutletCount; channel++)
         {
@@ -359,7 +358,7 @@ public class ThorRf11IqPdu : Pdu
         }
         RaiseMomentaryIssue($"The status poll failed: {_pollFailure ?? "no response"}", key: PollIssueKey,
             escalateAfter: 3);
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError($"The status poll failed: {_pollFailure ?? "no response"}");
     }
 
     public override void PowerOn() => _ = SetAllOutlets(true);

@@ -50,11 +50,6 @@ public abstract class Dsp : DeviceBase
     public abstract string GetValue(string controlName);
 
     public abstract Task Reinitialise(CancellationToken token = default);
-
-    private protected void ShowNotConnected() =>
-        CommunicationState = CommunicationClient.DesiredConnectionState == ConnectionState.Disconnected
-            ? CommunicationState.NotAttempted
-            : CommunicationState.Unknown;
 }
 
 public abstract class AudioBlock

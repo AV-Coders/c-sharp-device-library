@@ -32,7 +32,7 @@ Drivers derive from `CameraBase` and talk to hardware through a transport from `
 
 ### Cameras that can't reply
 
-If the camera is wired one-way (transmit only), set `DeviceSendsResponses = false` on the driver. Drivers that normally wait for replies (`SonyVisca`, `AverVisca`) then stop polling and update power, preset, tracking and communication state as each command is handed to the transport. With replies on, the communication state becomes `Okay` only on a reply from the camera. `LumensCL510` and `LumensCL511` never read replies, so they report `false` from construction and logs a warning if asked to change.
+If the camera is wired one-way (transmit only), set `DeviceSendsResponses = false` on the driver. Drivers that normally wait for replies (`SonyVisca`, `AverVisca`) then stop polling and update power, preset and tracking state as each command is handed to the transport, and communication shows `SendOnly` while the connection is up. With replies on, the communication state becomes `Okay` only on a reply from the camera. `LumensCL510` and `LumensCL511` never read replies, so they report `false` from construction and logs a warning if asked to change.
 
 Assumed feedback is only as good as the transport: if a client queues or drops bytes while it is disconnected, the driver cannot tell and still reports the command as done.
 
@@ -53,7 +53,7 @@ Without IP headers (serial, or raw TCP such as the IV-CAM's port 5500) there is 
 
 ### A camera that stops answering
 
-Both modes count polls that got no reply at all from the camera. After 3 in a row, communication goes to `Error`, which raises the Critical `communication` issue, and the event list and a Warning log line show the raw `No reply to <bytes>` for the last poll's inquiries. The next reply sets communication back to `Okay`. Polling carries on unchanged. While communication is in `Error`, the version and pan/tilt status read issues aren't raised as well.
+Both modes count polls that got no reply at all from the camera. After 3 in a row, the next poll sets communication to `NotResponding`, which raises the Critical `communication` issue "No reply to the last 3 polls". The next reply sets communication back to `Okay`. Polling carries on unchanged. While communication is in `Error` or `NotResponding`, the version and pan/tilt status read issues aren't raised as well.
 
 ### Pan/tilt status
 

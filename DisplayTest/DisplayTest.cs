@@ -86,13 +86,12 @@ public class DisplayTest
     }
 
     [Fact]
-    public void NewDisplay_IsNotAttempted_WithOneDriverStateEvent_AndNoIssues()
+    public void NewDisplay_IsUnknown_WithNoDriverStateEvent_AndNoIssues()
     {
         var display = new DummyDisplay(new TestClient(), [Input.Hdmi1]);
 
-        Assert.Equal(CommunicationState.NotAttempted, display.CommunicationState);
-        var driverState = Assert.Single(display.Events, e => e.Type == EventType.DriverState);
-        Assert.Equal("NotAttempted", driverState.Info);
+        Assert.Equal(CommunicationState.Unknown, display.CommunicationState);
+        Assert.DoesNotContain(display.Events, e => e.Type == EventType.DriverState);
         Assert.Empty(display.GetIssues());
     }
 
@@ -108,7 +107,7 @@ public class DisplayTest
         var events = display.Events
             .Where(e => e.Type is EventType.Connection or EventType.DriverState)
             .Select(e => $"{e.Type} {e.Info}");
-        Assert.Equal(["DriverState NotAttempted", "DriverState Error", "Connection Disconnected", "DriverState NotAttempted"], events);
+        Assert.Equal(["DriverState Error", "Connection Disconnected", "DriverState NotAttempted"], events);
     }
 
     [Fact]
@@ -133,7 +132,7 @@ public class DisplayTest
     }
 
     [Fact]
-    public void DroppedConnection_LeavesTheCommunicationStateAlone()
+    public void DroppedConnection_ReportsNotConnected()
     {
         var client = new TestClient();
         var display = new DummyDisplay(client, [Input.Hdmi1]);
@@ -141,7 +140,7 @@ public class DisplayTest
 
         client.Drop();
 
-        Assert.Equal(CommunicationState.Error, display.CommunicationState);
+        Assert.Equal(CommunicationState.NotConnected, display.CommunicationState);
     }
 
     [Fact]

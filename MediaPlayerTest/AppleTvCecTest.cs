@@ -9,6 +9,7 @@ namespace AVCoders.MediaPlayer.Tests;
 public class AppleTvCecTest
 {
     private static readonly TimeSpan AnySpacing = TimeSpan.FromSeconds(1);
+    private const int PollSeconds = 1;
     private static readonly TimeSpan OneTick = TimeSpan.FromTicks(1);
     private readonly FakeTimeProvider _time = new();
     private readonly Mock<SerialClient> _mockClient = TestFactory.CreateSerialClient();
@@ -30,8 +31,8 @@ public class AppleTvCecTest
     }
 
     private AppleTvCec Create(Mock<SerialClient> client, string name, byte logicalAddress = AppleTvCec.LogicalAddressPlayback1,
-        bool answerTvQueries = true) =>
-        new(client.Object, name, logicalAddress, answerTvQueries, 0, null, _time);
+        bool answerTvQueries = true, int pollTime = 0) =>
+        new(client.Object, name, logicalAddress, answerTvQueries, pollTime, null, _time);
 
     private void Receive(string frame) => _mockClient.Object.ResponseHandlers!.Invoke(frame);
 
@@ -156,28 +157,25 @@ public class AppleTvCecTest
     }
 
     [Fact]
-    public async Task PollPowerStatus_UnansweredPollsBecomeACommunicationError()
+    public async Task PollWorker_SilentPolls_SetNotRespondingAndForgetThePower_UntilAReply()
     {
-        Receive("\x4F\x84\x10\x00\x04");
-        Receive("\x40\x90\x00");
-        Assert.Equal(CommunicationState.Okay, _appleTv.CommunicationState);
+        var mock = TestFactory.CreateSerialClient();
+        var appleTv = Create(mock, "Silent", pollTime: PollSeconds);
+        mock.Object.ResponseHandlers!.Invoke("\x40\x90\x00");
+        Assert.Equal(CommunicationState.Okay, appleTv.CommunicationState);
+        Assert.Equal(PowerState.On, appleTv.PowerState);
 
-        await RunWithTimePassing(() =>
-        {
-            for (var i = 0; i < AppleTvCec.MaxUnansweredPolls; i++)
-                _appleTv.PollPowerStatus();
-        });
-        Assert.Equal(CommunicationState.Okay, _appleTv.CommunicationState);
-        Assert.Equal(PowerState.On, _appleTv.PowerState);
+        await Wait.UntilAsync(_time, AnySpacing, () => appleTv.PowerState == PowerState.Unknown, "the silent polls never forgot the power");
 
-        await RunWithTimePassing(_appleTv.PollPowerStatus);
-        Assert.Equal(CommunicationState.Error, _appleTv.CommunicationState);
-        Assert.Equal(PowerState.Unknown, _appleTv.PowerState);
+        Assert.Equal(CommunicationState.NotResponding, appleTv.CommunicationState);
+        var issue = Assert.Single(appleTv.GetOngoingIssues(), i => i.Key == "communication");
+        Assert.Equal(IssueSeverity.Critical, issue.Severity);
 
-        _time.Advance(AppleTvCec.DefaultDuplicateResponseWindow);
-        Receive("\x40\x90\x00");
-        Assert.Equal(CommunicationState.Okay, _appleTv.CommunicationState);
-        Assert.Equal(PowerState.On, _appleTv.PowerState);
+        mock.Object.ResponseHandlers!.Invoke("\x4F\x90\x00");
+
+        Assert.Equal(CommunicationState.Okay, appleTv.CommunicationState);
+        Assert.Equal(PowerState.On, appleTv.PowerState);
+        Assert.DoesNotContain(appleTv.GetOngoingIssues(), i => i.Key == "communication");
     }
 
     [Fact]
@@ -234,7 +232,6 @@ public class AppleTvCecTest
         Receive(frame);
 
         Assert.Equal(expected, _appleTv.PowerState);
-        Assert.Equal(CommunicationState.Okay, _appleTv.CommunicationState);
     }
 
     [Fact]
@@ -248,20 +245,26 @@ public class AppleTvCecTest
     [Fact]
     public void HandleResponse_IgnoresFramesFromOtherDevices()
     {
-        Receive("\x80\x90\x01");
-        Receive("\x0F\x90\x01");
+        var mock = TestFactory.CreateSerialClient();
+        var appleTv = Create(mock, "Polling", pollTime: PollSeconds);
 
-        Assert.Equal(PowerState.Unknown, _appleTv.PowerState);
-        Assert.Equal(CommunicationState.NotAttempted, _appleTv.CommunicationState);
+        mock.Object.ResponseHandlers!.Invoke("\x80\x90\x01");
+        mock.Object.ResponseHandlers!.Invoke("\x0F\x90\x01");
+
+        Assert.Equal(PowerState.Unknown, appleTv.PowerState);
+        Assert.Equal(CommunicationState.Unknown, appleTv.CommunicationState);
     }
 
     [Fact]
     public void HandleResponse_IgnoresPollingMessagesAndEmptyFrames()
     {
-        Receive("\x40");
-        Receive("");
+        var mock = TestFactory.CreateSerialClient();
+        var appleTv = Create(mock, "Polling", pollTime: PollSeconds);
 
-        Assert.Equal(CommunicationState.NotAttempted, _appleTv.CommunicationState);
+        mock.Object.ResponseHandlers!.Invoke("\x40");
+        mock.Object.ResponseHandlers!.Invoke("");
+
+        Assert.Equal(CommunicationState.Unknown, appleTv.CommunicationState);
     }
 
     [Fact]
@@ -369,7 +372,6 @@ public class AppleTvCecTest
 
         Assert.Equal(PowerState.On, _appleTv.DesiredPowerState);
         _mockClient.Verify(x => x.Send(It.IsAny<char[]>()), Times.Never);
-        Assert.Equal(CommunicationState.Okay, _appleTv.CommunicationState);
     }
 
     [Fact]
@@ -502,9 +504,12 @@ public class AppleTvCecTest
     [Fact]
     public void HandleResponse_FeatureAbortOnAKeyDoesNotThrow()
     {
-        Receive("\x40\x00\x44\x03");
+        var mock = TestFactory.CreateSerialClient();
+        var appleTv = Create(mock, "Polling", pollTime: PollSeconds);
 
-        Assert.Equal(CommunicationState.Okay, _appleTv.CommunicationState);
+        mock.Object.ResponseHandlers!.Invoke("\x40\x00\x44\x03");
+
+        Assert.Equal(CommunicationState.Okay, appleTv.CommunicationState);
     }
 
     [Theory]

@@ -28,6 +28,7 @@ public class MotoluxBlindTransmitter : Motor
         : base(name, powerOnAction, moveSeconds, client, timeProvider)
     {
         _client = client;
+        DeviceSendsResponses = false;
         (char blindIdLow, char blindIdHigh) = GetIdBytes(blindId);
 
         char lowerCommandChecksum = CalculateChecksum([deviceId, blindIdLow, blindIdHigh, _controlCommand, _down]);
@@ -74,7 +75,6 @@ public class MotoluxBlindTransmitter : Motor
         _client.Send(_raiseCommand);
         CurrentMoveAction = RelayAction.Raise;
         CreateMoveTimer(Guid.NewGuid());
-        CommunicationState = CommunicationState.Okay;
     }
 
     public override void Lower()
@@ -82,13 +82,11 @@ public class MotoluxBlindTransmitter : Motor
         _client.Send(_lowerCommand);
         CurrentMoveAction = RelayAction.Lower;
         CreateMoveTimer(Guid.NewGuid());
-        CommunicationState = CommunicationState.Okay;
     }
 
     public override void Stop()
     {
         _client.Send(_stopCommand);
         CurrentMoveAction = RelayAction.None;
-        CommunicationState = CommunicationState.Okay;
     }
 }

@@ -20,13 +20,7 @@ public class LumensCL511 : CameraBase
         DeviceSendsResponses = false;
     }
 
-    protected override void OnDeviceSendsResponsesChanged()
-    {
-        if (!DeviceSendsResponses)
-            return;
-        LogWarning("This driver never reads replies, so DeviceSendsResponses stays false");
-        DeviceSendsResponses = false;
-    }
+    protected override bool ReadsReplies => false;
 
     // Confirmed on send whatever the flag says: there is no reply handler to confirm it later.
     public override void RecallPreset(int presetNumber)

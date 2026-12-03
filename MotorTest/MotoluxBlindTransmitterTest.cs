@@ -67,14 +67,17 @@ public class MotoluxBlindTransmitterTest
     }
 
     [Fact]
-    public void Lower_SendsTheCommandAndSetsTheCommunicationStateToOkay()
+    public void Lower_SendsTheCommand_AndShowsSendOnlyWhileConnected()
     {
+        typeof(CommunicationClient).GetProperty(nameof(CommunicationClient.ConnectionState))!
+            .SetValue(_mockClient.Object, ConnectionState.Connected);
+
         _device.Lower();
 
         char[] expectedPayload = ['\u009a', '\u0002', '\u0000', '\u0002', '\u000a', '\u00EE', '\u00E4'];
 
         _mockClient.Verify(x => x.Send(expectedPayload));
-        Assert.Equal(CommunicationState.Okay, _device.CommunicationState);
+        Assert.Equal(CommunicationState.SendOnly, _device.CommunicationState);
     }
 
     [Fact]

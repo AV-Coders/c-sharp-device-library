@@ -95,7 +95,7 @@ public class NecUhdExternalControlTest
     [Fact]
     public void ResponseHandler_UpdatesTheCommunicationState()
     {
-        Assert.Equal(CommunicationState.NotAttempted, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _display.CommunicationState);
 
         _mockClient.Object.ResponseByteHandlers!.Invoke(new byte[] { 0x01, 0x30, 0x30, 0x41, 0x42, 0x31, 0x32, 0x02, 0x30, 0x32, 0x30, 0x30, 0x44, 0x36, 0x30, 0x30, 0x30, 0x30, 0x30, 0x34, 0x30, 0x30, 0x30, 0x31, 0x03, 0x74, 0x0D });
 
@@ -270,6 +270,28 @@ public class NecUhdExternalControlTest
     }
 
     [Fact]
+    public async Task DoPoll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
+    {
+        var time = new FakeTimeProvider();
+        var client = TestFactory.CreateTcpClient();
+        var display = new NecUhdExternalControl(client.Object, "Test display", Input.Hdmi1, (byte)'A', time);
+        SetConnectionState(client, ConnectionState.Connected);
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+        {
+            var polling = (Task)typeof(NecUhdExternalControl).GetMethod("DoPoll", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(display, [CancellationToken.None])!;
+            await Wait.UntilAsync(time, StartStep, () => polling.IsCompleted, "The poll never finished");
+            await polling;
+        }
+        Assert.Equal(CommunicationState.NotResponding, display.CommunicationState);
+
+        client.Object.ResponseByteHandlers!.Invoke(PowerOnReply);
+
+        Assert.Equal(CommunicationState.Okay, display.CommunicationState);
+    }
+
+    [Fact]
     public void Send_GivenAFailure_ReportsCommunicationHasFailed()
     {
         _mockClient.Setup(client => client.Send(It.IsAny<byte[]>())).Throws(new IOException("Oh No!"));
@@ -280,22 +302,22 @@ public class NecUhdExternalControlTest
     }
 
     [Fact]
-    public void ResponseHandler_GivenAnErrorResultForThePowerStatus_ReportsAnError()
+    public void ResponseHandler_GivenAnErrorResultForThePowerStatus_ReportsAnError_AndSetsOkay()
     {
         _mockClient.Object.ResponseByteHandlers!.Invoke([0x01, 0x30, 0x30, 0x41, 0x42, 0x31, 0x32, 0x02, 0x30, 0x32, 0x30, 0x31, 0x44, 0x36, 0x30, 0x30, 0x30, 0x30, 0x30, 0x34, 0x30, 0x30, 0x30, 0x31, 0x03, 0x75, 0x0D]);
 
         Assert.Equal(PowerState.Unknown, _display.PowerState);
-        Assert.Equal(CommunicationState.NotAttempted, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Okay, _display.CommunicationState);
         Assert.Contains(_display.Events, e => e.Type == EventType.Error && e.Info == "The display returned an error result");
     }
 
     [Fact]
-    public void ResponseHandler_GivenAnErrorResultForAParameter_ReportsAnError()
+    public void ResponseHandler_GivenAnErrorResultForAParameter_ReportsAnError_AndSetsOkay()
     {
         _mockClient.Object.ResponseByteHandlers!.Invoke([0x01, 0x30, 0x30, 0x41, 0x44, 0x31, 0x32, 0x02, 0x30, 0x31, 0x30, 0x30, 0x36, 0x30, 0x30, 0x30, 0x30, 0x30, 0x38, 0x38, 0x30, 0x30, 0x31, 0x31, 0x03, 0x00, 0x0D]);
 
         Assert.Equal(Input.Unknown, _display.Input);
-        Assert.Equal(CommunicationState.NotAttempted, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Okay, _display.CommunicationState);
         Assert.Contains(_display.Events, e => e.Type == EventType.Error && e.Info == "The display returned an error result");
     }
 

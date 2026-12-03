@@ -439,7 +439,7 @@ public class BarcoPulseTest
 
         _client.Receive(WithId(CapturedAccessError, IdOf("property.set")));
 
-        Assert.Equal(CommunicationState.NotAttempted, _projector.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _projector.CommunicationState);
     }
 
     [Fact]

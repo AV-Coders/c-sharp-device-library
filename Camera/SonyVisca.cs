@@ -28,7 +28,6 @@ public class SonyVisca : CameraBase, IDisposable
     private const int MaxReplyLength = 16;
     private const byte SocketMask = 0x0F;
     private const int PowerReplyLength = 4;
-    private const int MaxSilentPolls = 3;
     private static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan CompletionTimeout = TimeSpan.FromMinutes(5);
     private const byte HeaderBase = 0x80;
@@ -94,9 +93,6 @@ public class SonyVisca : CameraBase, IDisposable
     private InquiryState _versionInquiry = InquiryState.Owed;
     private InquiryState _panTiltStatusInquiry = InquiryState.Owed;
     private readonly Dictionary<string, int> _missedReplies = new();
-    private readonly List<byte[]> _polledInquiries = [];
-    private bool _replySincePoll;
-    private int _silentPolls;
     private readonly TimeProvider _timeProvider;
     private readonly Queue<PendingInquiry> _queuedInquiries = new();
     private PendingInquiry? _inquiryInFlight;
@@ -131,7 +127,6 @@ public class SonyVisca : CameraBase, IDisposable
         _tiltSpeed = 0x04;
         _zoomInSpeed = 0x23;
         _zoomOutSpeed = 0x33;
-        CommunicationState = CommunicationState.NotAttempted;
         _sequenceNumber = 0x00;
         // waitFirst: the first inquiry must not beat an object initialiser that turns responses off.
         _pollWorker = new ThreadWorker(Poll, TimeSpan.FromSeconds(pollTime), waitFirst: true, timeProvider);
@@ -151,7 +146,6 @@ public class SonyVisca : CameraBase, IDisposable
             _versionInquiry = InquiryState.Owed;
             _panTiltStatusInquiry = InquiryState.Owed;
             _missedReplies.Clear();
-            ForgetPolls();
             ForgetQueuedInquiries();
         }
         if (DeviceSendsResponses)
@@ -170,7 +164,6 @@ public class SonyVisca : CameraBase, IDisposable
             _partialReply = [];
             _sent.Clear();
             _executing.Clear();
-            ForgetPolls();
             ForgetQueuedInquiries();
             if (connectionState != ConnectionState.Connected)
                 return;
@@ -178,13 +171,6 @@ public class SonyVisca : CameraBase, IDisposable
             _panTiltStatusInquiry = InquiryState.Owed;
             _missedReplies.Clear();
         }
-    }
-
-    private void ForgetPolls()
-    {
-        _polledInquiries.Clear();
-        _replySincePoll = false;
-        _silentPolls = 0;
     }
 
     private void ForgetQueuedInquiries()
@@ -213,7 +199,7 @@ public class SonyVisca : CameraBase, IDisposable
                 _queuedInquiries.Clear();
             }
             ForgetMissedReplies();
-            CountSilentPoll();
+            PollSent();
             SendPollInquiries();
             AskForThePanTiltStatus();
             AskForTheVersion();
@@ -233,42 +219,6 @@ public class SonyVisca : CameraBase, IDisposable
             using (Trigger.Resume(missed.Command.Command.TriggerId))
                 LogDebug("No completion for {Command}", BitConverter.ToString(missed.Command.Command.Bytes));
             Audit.RecordOutcome(missed.Command.Command.TriggerId, AuditOutcomeKind.NoReply, Name, $"No completion for {BitConverter.ToString(missed.Command.Command.Bytes)}");
-        }
-    }
-
-    private void CountSilentPoll()
-    {
-        string unanswered;
-        int silentPolls;
-        lock (_pendingLock)
-        {
-            var silent = !_replySincePoll && _polledInquiries.Count > 0;
-            unanswered = string.Join(", ", _polledInquiries.Select(inquiry => BitConverter.ToString(inquiry)));
-            _polledInquiries.Clear();
-            _replySincePoll = false;
-            if (!silent)
-                return;
-            silentPolls = ++_silentPolls;
-        }
-        if (silentPolls < MaxSilentPolls)
-        {
-            LogInformation("The camera gave no reply to {Inquiries} ({SilentPolls} of {MaxSilentPolls})",
-                unanswered, silentPolls, MaxSilentPolls);
-            return;
-        }
-        if (silentPolls > MaxSilentPolls)
-            return;
-        LogWarning("The camera gave no reply to {MaxSilentPolls} polls in a row, the last was {Inquiries}", MaxSilentPolls, unanswered);
-        AddEvent(EventType.Error, $"No reply to {unanswered}");
-        CommunicationState = CommunicationState.Error;
-    }
-
-    private void ReplyReceived()
-    {
-        lock (_pendingLock)
-        {
-            _replySincePoll = true;
-            _silentPolls = 0;
         }
     }
 
@@ -330,7 +280,7 @@ public class SonyVisca : CameraBase, IDisposable
                 reply, inquiry, missed, MaxMissedReplies);
             return;
         }
-        if (CommunicationState == CommunicationState.Error)
+        if (CommunicationState is CommunicationState.Error or CommunicationState.NotResponding)
         {
             LogDebug("The camera gave {Reply} to the {Inquiry} inquiry, not raising the read issue while communication is in error",
                 reply, inquiry);
@@ -456,13 +406,11 @@ public class SonyVisca : CameraBase, IDisposable
             }
             var message = PayloadWithIpHeader(PayloadType.ViscaInquiry, sequenceNumber, bytes);
             CommunicationClient.Send(message);
-            lock (_pendingLock)
-                _polledInquiries.Add(message);
         }
         catch (Exception e)
         {
             LogException(e);
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"A send failed: {e.Message}");
         }
     }
 
@@ -485,13 +433,11 @@ public class SonyVisca : CameraBase, IDisposable
             try
             {
                 CommunicationClient.Send(next.Bytes);
-                lock (_pendingLock)
-                    _polledInquiries.Add(next.Bytes);
             }
             catch (Exception e)
             {
                 LogException(e);
-                CommunicationState = CommunicationState.Error;
+                ReportCommunicationError($"A send failed: {e.Message}");
             }
         }
     }
@@ -541,14 +487,12 @@ public class SonyVisca : CameraBase, IDisposable
                     WarnIfDropped(_sent.Add(pending)?.Command);
                 CommunicationClient.Send(bytes);
             }
-            if (!DeviceSendsResponses)
-                CommunicationState = CommunicationState.Okay;
             return true;
         }
         catch (Exception e)
         {
             LogException(e);
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"A send failed: {e.Message}");
             return false;
         }
     }
@@ -823,17 +767,15 @@ public class SonyVisca : CameraBase, IDisposable
             return;
         }
 
-        ReplyReceived();
+        CommunicationState = CommunicationState.Okay;
         var socket = (byte)(payload[1] & SocketMask);
         switch (payload[1] & 0xF0)
         {
             case 0x40:
-                CommunicationState = CommunicationState.Okay;
                 InvokePendingCallback(socket, sequenceNumber);
                 LogVerbose("Command acknowledged");
                 break;
             case 0x50:
-                CommunicationState = CommunicationState.Okay;
                 if (payload.Length == 3)
                 {
                     CompletePendingCommand(socket, sequenceNumber);
@@ -847,18 +789,19 @@ public class SonyVisca : CameraBase, IDisposable
                 var failed = ConsumeFailedRequest(socket, sequenceNumber);
                 if (failed?.Description is { } description)
                     errorMessage = $"Unable to {description}: {errorMessage}";
-                Audit.RecordOutcome(failed?.TriggerId, AuditOutcomeKind.Rejected, Name, $"{errorMessage} ({BitConverter.ToString(payload)})");
                 using (Trigger.Resume(failed?.TriggerId))
                 using (PushProperties("ProcessViscaPayload"))
                 {
                     if (failed?.OnError is { } onError)
                     {
+                        Audit.RecordOutcome(failed?.TriggerId, AuditOutcomeKind.Rejected, Name, $"{errorMessage} ({BitConverter.ToString(payload)})");
                         onError(payload);
                         break;
                     }
                     LogError("The camera reported an error: {error} ({response})", errorMessage, BitConverter.ToString(payload));
                     AddEvent(EventType.Error, errorMessage);
-                    CommunicationState = CommunicationState.Error;
+                    ReportRejected(failed?.TriggerId, "The camera", failed?.Description ?? "a command",
+                        $"{ErrorText(payload)} ({BitConverter.ToString(payload)})");
                 }
                 break;
             default:
@@ -982,7 +925,7 @@ public class SonyVisca : CameraBase, IDisposable
 
     private void ReportMalformedResponse(byte[] response)
     {
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError($"Malformed response {BitConverter.ToString(response)}");
         LogWarning("The response was malformed: {response}", BitConverter.ToString(response));
         AddEvent(EventType.Error, "The response was malformed");
     }
@@ -1006,7 +949,7 @@ public class SonyVisca : CameraBase, IDisposable
         _disposed = true;
         CommunicationClient.ResponseByteHandlers -= HandleResponse;
         CommunicationClient.ConnectionStateHandlers -= HandleConnectionState;
-        CommunicationClient.ConnectionStateHandlers -= HandleRequestedDisconnect;
+        CommunicationClient.ConnectionStateHandlers -= FollowConnectionState;
         lock (_pendingLock)
             ForgetQueuedInquiries();
         Task.Run(_pollWorker.Stop).GetAwaiter().GetResult();

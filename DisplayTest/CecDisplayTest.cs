@@ -46,6 +46,23 @@ public class CecDisplayTest
         _display = new CecDisplay(_mockClient.Object, "Test display", () => _physicalAddress, SourcePlayBack1, DestinationTv, PollSeconds, _time);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void ANonPositivePollTime_NeverStartsPolling(int pollTime)
+    {
+        var mock = TestFactory.CreateSerialClient();
+        var display = new CecDisplay(mock.Object, "Unpolled display", () => _physicalAddress, SourcePlayBack1, DestinationTv, pollTime, _time);
+
+        _time.Advance(TimeSpan.FromSeconds(PollSeconds));
+        mock.Object.ConnectionStateHandlers!.Invoke(ConnectionState.Connected);
+
+        var pollWorker = (ThreadWorker)typeof(CecDisplay).BaseType!.GetField("PollWorker", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(display)!;
+        Assert.False(pollWorker.IsRunning);
+        mock.Verify(x => x.Send(It.IsAny<char[]>()), Times.Never);
+        Assert.Equal(CommunicationState.SendOnly, display.CommunicationState);
+    }
+
     private Task Until(Func<bool> condition, string failureMessage) =>
         Wait.UntilAsync(_time, FrameSpacing, condition, failureMessage);
 
@@ -80,6 +97,12 @@ public class CecDisplayTest
     private Task InvokeDoPoll() =>
         (Task)typeof(CecDisplay).GetMethod("DoPoll", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(_display, [CancellationToken.None])!;
+
+    private async Task PollAndAnswerThePowerStatus()
+    {
+        await InvokeDoPoll();
+        _mockClient.Object.ResponseHandlers!.Invoke("\x0F\x90\x00");
+    }
 
     [Fact]
     public async Task PowerOn_SendsImageViewOnAfterTheKeyRelease()
@@ -177,7 +200,7 @@ public class CecDisplayTest
 
         Assert.Null(exception);
         Assert.Equal(PowerState.Unknown, _display.PowerState);
-        Assert.Equal(CommunicationState.NotAttempted, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _display.CommunicationState);
     }
 
     [Theory]
@@ -301,7 +324,7 @@ public class CecDisplayTest
     {
         _mockClient.Object.ResponseHandlers!.Invoke(frame);
 
-        Assert.Equal(CommunicationState.NotAttempted, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _display.CommunicationState);
     }
 
     [Fact]
@@ -323,7 +346,19 @@ public class CecDisplayTest
     [Fact]
     public void HandleResponse_UpdatesTheCommunicationState()
     {
-        Assert.Equal(CommunicationState.NotAttempted, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _display.CommunicationState);
+
+        _mockClient.Object.ResponseHandlers!.Invoke("\x0F\x90\x00");
+
+        Assert.Equal(CommunicationState.Okay, _display.CommunicationState);
+    }
+
+    [Fact]
+    public async Task DoPoll_ThreeSilentPolls_SetNotResponding_AndAPowerStatusReplySetsOkay()
+    {
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await InvokeDoPoll();
+        Assert.Equal(CommunicationState.NotResponding, _display.CommunicationState);
 
         _mockClient.Object.ResponseHandlers!.Invoke("\x0F\x90\x00");
 
@@ -410,17 +445,17 @@ public class CecDisplayTest
         _mockClient.Object.ResponseHandlers!.Invoke("\x0F\x9E\x05");
 
         for (var poll = 0; poll < 3; poll++)
-            await InvokeDoPoll();
+            await PollAndAnswerThePowerStatus();
         Assert.Empty(_display.GetOngoingIssues());
 
-        await InvokeDoPoll();
+        await PollAndAnswerThePowerStatus();
         var issue = Assert.Single(_display.GetOngoingIssues());
         Assert.Equal("vendor-read", issue.Key);
         Assert.Equal("The TV did not give a real reply to Give Device Vendor ID 3 times in a row, the last was no reply", issue.Message);
         Assert.Equal(IssueSeverity.Minor, issue.Severity);
 
         for (var poll = 4; poll < 11; poll++)
-            await InvokeDoPoll();
+            await PollAndAnswerThePowerStatus();
         await Until(() => TimesSent(DiscoveryRequests[2]) == 4, "Give Device Vendor ID was not asked again on the eleventh poll");
         Assert.Equal(0, TimesSent(DiscoveryRequests[0]));
 
@@ -436,12 +471,12 @@ public class CecDisplayTest
 
         for (var poll = 0; poll < 3; poll++)
         {
-            await InvokeDoPoll();
+            await PollAndAnswerThePowerStatus();
             _mockClient.Object.ResponseHandlers!.Invoke("\x0F\x9E\x05\x00");
         }
         Assert.DoesNotContain(_display.Details, d => d.Label is "OSD name" or "CEC version");
 
-        await InvokeDoPoll();
+        await PollAndAnswerThePowerStatus();
 
         Assert.Empty(_display.GetIssues());
         Assert.Contains(new DeviceDetail("OSD name", "No answer (the TV may ignore requests from address 15): no reply"), _display.Details);
@@ -638,6 +673,6 @@ public class CecDisplayTest
         _mockClient.Object.ResponseHandlers!.Invoke("\x4F\x84\x10\x00\x04");
 
         Assert.Empty(_display.Details);
-        Assert.Equal(CommunicationState.NotAttempted, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _display.CommunicationState);
     }
 }

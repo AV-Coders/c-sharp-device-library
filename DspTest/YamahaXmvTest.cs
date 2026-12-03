@@ -155,7 +155,7 @@ public class YamahaXmvTest
     }
 
     [Fact]
-    public async Task ThreeUnansweredRunModeQueries_SetCommunicationErrorAndReconnect()
+    public async Task ThreeUnansweredRunModeQueries_Reconnect_AndTheNextSilentPollSetsNotResponding()
     {
         await _amp.PollNow();
         await _amp.PollNow();
@@ -164,8 +164,12 @@ public class YamahaXmvTest
         await _amp.PollNow();
 
         Assert.Equal(1, _client.Reconnects);
-        Assert.Equal(CommunicationState.Error, _amp.CommunicationState);
         Assert.Equal(IssueSeverity.Major, Ongoing(YamahaXmv.UnansweredRunModeIssueKey)?.Severity);
+
+        await _amp.PollNow();
+
+        Assert.Equal(CommunicationState.NotResponding, _amp.CommunicationState);
+        Assert.Equal(IssueSeverity.Critical, Ongoing("communication")?.Severity);
     }
 
     [Fact]
@@ -1087,7 +1091,7 @@ public class YamahaXmvTest
     }
 
     [Fact]
-    public void Disconnecting_ShowsCommunicationUnknown_AndOnRequestNotAttempted()
+    public void Disconnecting_ShowsNotConnected_AndOnRequestNotAttempted()
     {
         Receive(RunModeNormal);
 
@@ -1096,7 +1100,7 @@ public class YamahaXmvTest
         _client.SetConnectionState(ConnectionState.Connected);
         _client.Disconnect();
 
-        Assert.Equal(CommunicationState.Unknown, dropped);
+        Assert.Equal(CommunicationState.NotConnected, dropped);
         Assert.Equal(CommunicationState.NotAttempted, _amp.CommunicationState);
     }
 

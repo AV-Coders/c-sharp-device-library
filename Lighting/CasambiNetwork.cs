@@ -65,7 +65,6 @@ public class CasambiNetwork : DeviceBase
     private const string WireIssueKey = "wire";
     private const string GatewayIssueKey = "gateway";
     private const string InventoryIssueKey = "inventory";
-    private const string RejectedCommandIssueKey = "rejected-command";
     private const string WireStatusIssueKey = "wire-status";
     private const string PingIssueKey = "unanswered-ping";
 
@@ -132,7 +131,7 @@ public class CasambiNetwork : DeviceBase
 
         _restClient.HttpResponseHandlers += HandleRestResponse;
         _webSocket.ResponseHandlers += HandleMessage;
-        _webSocket.ConnectionStateHandlers -= HandleRequestedDisconnect;
+        _webSocket.ConnectionStateHandlers -= FollowConnectionState;
         _webSocket.ConnectionStateHandlers += HandleConnectionState;
         _restClient.AddDefaultHeader(ApiKeyHeader, apiKey);
         DropTheSession();
@@ -456,10 +455,9 @@ public class CasambiNetwork : DeviceBase
             {
                 if (!_wireOpen || _gatewaySeen)
                     return;
-                RaiseOngoingIssue(GatewayIssueKey,
+                ReportCommunicationError(
                     $"The wire to network {_networkId} opened but Casambi sent no unitChanged or online peerChanged within {GatewayWait.TotalSeconds} s: no Casambi gateway is online on site",
-                    IssueSeverity.Critical);
-                CommunicationState = CommunicationState.Error;
+                    GatewayIssueKey);
             }
             catch (Exception e)
             {
@@ -481,6 +479,7 @@ public class CasambiNetwork : DeviceBase
             Interlocked.Exchange(ref _gatewayTimer, null)?.Dispose();
             if (connectionState == ConnectionState.Connected)
             {
+                FollowConnectionState(connectionState);
                 OpenWire();
                 return;
             }
@@ -488,8 +487,8 @@ public class CasambiNetwork : DeviceBase
                 light.HandleWireClosed();
             if (_webSocket.DesiredConnectionState == ConnectionState.Disconnected && !_socketHeld)
                 CommunicationState = CommunicationState.NotAttempted;
-            else
-                CommunicationState = Blocked() ? CommunicationState.Error : CommunicationState.Unknown;
+            else if (!Blocked())
+                CommunicationState = CommunicationState.NotConnected;
         }
     }
 
@@ -603,8 +602,7 @@ public class CasambiNetwork : DeviceBase
     {
         LogError("{Message}", message);
         DropTheSession();
-        RaiseOngoingIssue(LoginIssueKey, message, IssueSeverity.Critical);
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError(message, LoginIssueKey);
     }
 
     private void ReadInventory()
@@ -778,8 +776,7 @@ public class CasambiNetwork : DeviceBase
         ArmLoginTimer(RejectedLoginRetryInterval);
         var message = $"{reason}. The session is from a login {sinceLogin.TotalSeconds:0} s ago, logging in again in {RejectedLoginRetryInterval.TotalSeconds} s";
         LogError("{Message}", message);
-        RaiseOngoingIssue(SessionIssueKey, message, IssueSeverity.Critical);
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError(message, SessionIssueKey);
     }
 
     private void HandleMessage(string message)
@@ -830,8 +827,7 @@ public class CasambiNetwork : DeviceBase
                 ShowWireStatus(message, DetailTone.Error);
                 _wireOpen = false;
                 LogError("Casambi rejected the API key: {Message}", message);
-                RaiseOngoingIssue(ApiKeyIssueKey, $"Casambi rejected the API key: {message}", IssueSeverity.Critical);
-                CommunicationState = CommunicationState.Error;
+                ReportCommunicationError($"Casambi rejected the API key: {message}", ApiKeyIssueKey);
                 break;
             case InvalidSession:
                 ShowWireStatus(message, DetailTone.Error);
@@ -848,8 +844,7 @@ public class CasambiNetwork : DeviceBase
                 }
                 ShowWireStatus(message, DetailTone.Error);
                 LogError("Casambi refused the wire: {Message}", message);
-                RaiseOngoingIssue(WireIssueKey, $"Casambi refused the wire to network {_networkId}: {message}", IssueSeverity.Critical);
-                CommunicationState = CommunicationState.Error;
+                ReportCommunicationError($"Casambi refused the wire to network {_networkId}: {message}", WireIssueKey);
                 break;
             case InvalidValueType:
             case InvalidData:

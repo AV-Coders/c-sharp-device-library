@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using System.Text.Json.Nodes;
 using AVCoders.Core;
 using AVCoders.Core.Tests;
@@ -193,6 +194,19 @@ public class MagewellDirectorPlusTest
 
         Assert.Equal(CommunicationState.Okay, _director.CommunicationState);
         Assert.Empty(_director.GetOngoingIssues());
+    }
+
+    [Fact]
+    public async Task PollState_ThreeSilentPolls_SetNotResponding_AndAStateReplySetsOkay()
+    {
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await (Task)typeof(MagewellDirectorPlus).GetMethod("PollState", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(_director, [CancellationToken.None])!;
+        Assert.Equal(CommunicationState.NotResponding, _director.CommunicationState);
+
+        Reply(StateMachinePath, StateMachine);
+
+        Assert.Equal(CommunicationState.Okay, _director.CommunicationState);
     }
 
     [Fact]
@@ -700,14 +714,14 @@ public class MagewellDirectorPlusTest
     }
 
     [Fact]
-    public void ConnectionError_ReportsCommunicationError()
+    public void ConnectionError_ReportsNotConnected()
     {
         Reply(StateMachinePath, StateMachine);
 
         SetConnection(ConnectionState.Error);
 
-        Assert.Equal(CommunicationState.Error, _director.CommunicationState);
-        Assert.Equal(IssueSeverity.Critical, Ongoing("communication")!.Severity);
+        Assert.Equal(CommunicationState.NotConnected, _director.CommunicationState);
+        Assert.Null(Ongoing("communication"));
     }
 
     [Fact]

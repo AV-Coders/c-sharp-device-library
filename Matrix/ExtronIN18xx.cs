@@ -103,7 +103,6 @@ public partial class ExtronIn18Xx : ExtronSisMatrix
         ComposedOutputs[0].Primary.SetName("Output 1A");
         ComposedOutputs[0].Secondary.SetName("Output 1B");
         PowerState = PowerState.Unknown;
-        CommunicationState = CommunicationState.NotAttempted;
         _pollWorker = new ThreadWorker(Poll, TimeSpan.FromSeconds(20), true, TimeProvider);
         _pollWorker.Restart();
         communicationClient.ConnectionStateHandlers += HandleConnectionState;
@@ -303,6 +302,7 @@ public partial class ExtronIn18Xx : ExtronSisMatrix
         if (CommunicationClient.ConnectionState != ConnectionState.Connected)
             return Task.CompletedTask;
         ReportMissedReplies();
+        PollSent();
         if (Inputs.Count == 0)
             Send(ModelQuery);
         QueryStatus();

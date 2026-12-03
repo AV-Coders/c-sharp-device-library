@@ -340,17 +340,21 @@ public partial class ExtronDtpCpxx : ExtronDtpCpBase
     protected override void SendPoll()
     {
         ReportMissedReplies();
+        PollSent();
         Send(PortTimeoutQuery);
         ReadUnlessNotSupported(SystemStatusQuery);
         ReadAgainIfUnanswered(IdentityQueries);
     }
 
-    private protected override void ReportRejected(ExtronSisCommand command, string error)
+    private protected override void ReportRejected(SentCommand<ExtronSisCommand> rejected, string error)
     {
-        if (command.ReplyStart == OutputHdcpReplyStart && error == ExtronSis.InvalidParameter)
-            LogDebug("The switcher has no output for {Command}: {Error}", command.Name, error);
-        else
-            base.ReportRejected(command, error);
+        if (rejected.Command.ReplyStart != OutputHdcpReplyStart || error != ExtronSis.InvalidParameter)
+        {
+            base.ReportRejected(rejected, error);
+            return;
+        }
+        Audit.RecordOutcome(rejected.TriggerId, AuditOutcomeKind.Rejected, Name, $"{rejected.Command.Name} answered {error}");
+        LogDebug("The switcher has no output for {Command}: {Error}", rejected.Command.Name, error);
     }
 
     public override List<SyncStatus> GetInputs() => [..Inputs];

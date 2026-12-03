@@ -38,10 +38,8 @@ public class PjLink : Display
     public const string DefaultPassword = "JBMIAProjectorLink";
     public const string HardwareIssueKey = "hardware";
     public const string InputMapIssueKey = "input-map";
-    public const string BannerIssueKey = "banner";
     public const string PasswordIssueKey = "password";
     public const int MissedBannerPollLimit = 2;
-    public const int MissedBannerReconnectLimit = 3;
     public const int MaxInputNameRetryTicks = 8;
 
     public static readonly Dictionary<Input, int> DefaultInputMap = new ()
@@ -105,7 +103,6 @@ public class PjLink : Display
     private bool _authRejected;
     private bool _passwordRejected;
     private int _pollsWithoutBanner;
-    private int _missedBannerReconnects;
     private bool _class2InformationRequested;
     private bool _instReceivedThisConnection;
     private bool _inputNamesRequested;
@@ -228,6 +225,7 @@ public class PjLink : Display
                 return Task.CompletedTask;
             }
 
+            PollSent();
             if (!_authenticated)
             {
                 HandleMissingBanner();
@@ -263,11 +261,8 @@ public class PjLink : Display
             return;
         }
         _pollsWithoutBanner = 0;
-        _missedBannerReconnects++;
-        if (_missedBannerReconnects >= MissedBannerReconnectLimit)
-            RaiseOngoingIssue(BannerIssueKey, "No PJLink banner received from the projector", IssueSeverity.Critical);
         LogWarning("No PJLink banner received, reconnecting");
-        _tcpClient.Reconnect();
+        ReconnectAfterSilence(_tcpClient);
     }
 
     private bool IsUnsupported(string command)
@@ -584,10 +579,9 @@ public class PjLink : Display
             _authRejected = true;
             _passwordRejected = true;
             _pollsWithoutBanner = 0;
-            _missedBannerReconnects = 0;
         }
         LogError("Password not accepted");
-        RaiseOngoingIssue(PasswordIssueKey, "PJLink password rejected", IssueSeverity.Critical);
+        ReportCommunicationError("PJLink password rejected", PasswordIssueKey);
     }
 
     // ERR1 to a query (or to one of the optional class-2 sets) means the projector lacks the command;
@@ -678,7 +672,7 @@ public class PjLink : Display
         string[] loginParams = response.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (loginParams.Length < 2)
         {
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"Malformed PJLink banner: {response}");
             LogError("Malformed PJLink banner: {Banner}", response);
             return;
         }
@@ -697,7 +691,7 @@ public class PjLink : Display
             case "1":
                 if (loginParams.Length < 3)
                 {
-                    CommunicationState = CommunicationState.Error;
+                    ReportCommunicationError($"PJLink authentication banner is missing the random seed: {response}");
                     LogError("PJLink authentication banner is missing the random seed: {Banner}", response);
                     return;
                 }
@@ -707,7 +701,7 @@ public class PjLink : Display
                 QueryInitialStatus();
                 return;
             default:
-                CommunicationState = CommunicationState.Error;
+                ReportCommunicationError($"Unexpected PJLink banner: {response}");
                 LogError("Unexpected PJLink banner: {Banner}", response);
                 return;
         }
@@ -721,9 +715,7 @@ public class PjLink : Display
             _authenticated = true;
             _authRejected = false;
             _pollsWithoutBanner = 0;
-            _missedBannerReconnects = 0;
         }
-        ResolveIssue(BannerIssueKey);
     }
 
     private void SendAuthenticatedPowerPoll(string seed)

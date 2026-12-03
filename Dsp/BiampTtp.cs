@@ -201,8 +201,6 @@ public class BiampTtp : Dsp
                 _clientHasReconnectedSinceLastPollLoop = true;
                 PollWorker.Restart();
             }
-            else
-                ShowNotConnected();
         }
     }
 
@@ -388,6 +386,7 @@ public class BiampTtp : Dsp
         var keepAlive = new KeepAlive(TimeProvider.GetTimestamp(), Trigger.Id);
         lock (_keepAlivesLock)
             _keepAlives.Enqueue(keepAlive);
+        PollSent();
         CommunicationClient.Send(KeepAliveRequest);
 
         await Task.Delay(KeepAliveReplyWindow, TimeProvider, token);
@@ -473,7 +472,7 @@ public class BiampTtp : Dsp
             LogWarning("A {ClientType} cannot reconnect", CommunicationClient.GetType().Name);
             return;
         }
-        ipComms.Reconnect();
+        ReconnectAfterSilence(ipComms);
     }
 
     private void ForgetTheKeepAlives()

@@ -126,8 +126,7 @@ public class LumensLc300 : Recorder
                 HandleReply(frame);
                 break;
             default:
-                CommunicationState = CommunicationState.Error;
-                LogError("Response {response} was a NAK", BitConverter.ToString(frame));
+                ReportRejected(null, "The recorder", "a command", BitConverter.ToString(frame));
                 break;
         }
     }
@@ -155,8 +154,7 @@ public class LumensLc300 : Recorder
 
         if (frame[ActionIndex] != AckAction)
         {
-            CommunicationState = CommunicationState.Error;
-            LogError("Response {response} did not have an ack", BitConverter.ToString(frame));
+            ReportRejected(null, "The recorder", "a command", BitConverter.ToString(frame));
             return;
         }
 
@@ -199,6 +197,7 @@ public class LumensLc300 : Recorder
                 return Task.CompletedTask;
             }
         
+            PollSent();
             SendCommand(GetAction, RecordStatus, []);
             SendCommand(GetAction, Layout, []);
         

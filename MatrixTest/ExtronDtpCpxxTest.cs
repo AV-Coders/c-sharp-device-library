@@ -194,12 +194,16 @@ public class ExtronDtpCpxxTest
     {
         var client = TestFactory.CreateCommunicationClient();
         var switcher = new ExtronDtpCpxx(client.Object, 8, "fresh matrix", _time);
-        using var release = new ManualResetEventSlim(true);
-        var sent = RecordSends(client, "", release);
-        var changes = 0;
-        switcher.CommunicationStateHandlers += _ =>
+        var sent = new ConcurrentQueue<string>();
+        client.Setup(x => x.Send(It.IsAny<string>())).Callback<string>(command =>
         {
-            if (Interlocked.Increment(ref changes) <= 2)
+            sent.Enqueue(command);
+            if (sent.Count == 1)
+                throw new IOException("The first send failed");
+        });
+        switcher.CommunicationStateHandlers += state =>
+        {
+            if (state == CommunicationState.Error)
                 throw new InvalidOperationException("A subscriber failed");
         };
 
@@ -850,6 +854,20 @@ public class ExtronDtpCpxxBenchTest
         Assert.Equal(5, _logs.Logs.Count(log => log.Level == LogLevel.Information && log.Message.StartsWith("The switcher does not support")));
         Assert.Empty(_switcher.GetIssues());
         Assert.Equal(["\u001b0TC\r"], _client.Invocations.Select(invocation => invocation.Arguments[0]));
+    }
+
+    [Fact]
+    public async Task SendPoll_ThreeSilentPolls_SetNotResponding_AndThePollReplySetsOkay()
+    {
+        await Connect();
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            SendPoll();
+        Assert.Equal(CommunicationState.NotResponding, _switcher.CommunicationState);
+
+        Respond(ExtronBenchCaptures.DtpCp108PollReply);
+
+        Assert.Equal(CommunicationState.Okay, _switcher.CommunicationState);
     }
 
     [Fact]

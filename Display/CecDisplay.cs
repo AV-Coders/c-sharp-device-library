@@ -158,10 +158,11 @@ public class CecDisplay : Display, ISetTopBox
     }
 
     internal CecDisplay(SerialClient cecStream, string name, Func<char[]> sourcePhysicalAddress, char sourceId, char destinationId, int pollTime, TimeProvider? timeProvider)
-        : base(InputMap.Keys.ToList(), name, null, cecStream, CommandStringFormat.Hex, pollTime, timeProvider)
+        : base(InputMap.Keys.ToList(), name, null, cecStream, CommandStringFormat.Hex, pollTime > 0 ? pollTime : DefaultPollSeconds, timeProvider)
     {
         _cecStream = cecStream;
         _sourcePhysicalAddress = sourcePhysicalAddress;
+        DeviceSendsResponses = pollTime > 0;
         _cecStream.ResponseHandlers += HandleResponse;
         _commandHeader = (char)(sourceId | destinationId);
         _responseHeader = '\x0F';
@@ -331,7 +332,13 @@ public class CecDisplay : Display, ISetTopBox
             _nonAnswers.Clear();
             _discoveryPolls = 0;
         }
-        PollWorker.Restart();
+        RestartPolling();
+    }
+
+    protected override void RestartPolling()
+    {
+        if (DeviceSendsResponses)
+            base.RestartPolling();
     }
 
     protected override Task DoPoll(CancellationToken token)
@@ -347,6 +354,7 @@ public class CecDisplay : Display, ISetTopBox
                     LogDebug("Not polling, the CEC stream is {ConnectionState}", connectionState);
                     break;
                 default:
+                    PollSent();
                     Send(([SourceUnregistered, GiveDevicePowerStatus], TimeSpan.Zero));
                     Discover();
                     break;
@@ -452,7 +460,7 @@ public class CecDisplay : Display, ISetTopBox
         }
         catch (Exception e)
         {
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"A send failed: {e.Message}");
             LogException(e, "Sending CEC frames failed");
         }
     }

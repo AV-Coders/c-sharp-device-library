@@ -41,7 +41,6 @@ public partial class ExtronAnnotator401VideoMatrix : VideoMatrix, IDisposable
         : base(OutputCount, communicationClient, name)
     {
         PowerState = PowerState.Unknown;
-        CommunicationState = CommunicationState.NotAttempted;
         // The ties are hard-wired, so they are reported once rather than polled. The input carries the same
         // address so a UI can resolve each output's source back to the input's name.
         Inputs[0].SetStreamAddress(InputAddress);
@@ -76,9 +75,11 @@ public partial class ExtronAnnotator401VideoMatrix : VideoMatrix, IDisposable
 
     private Task Poll(CancellationToken token)
     {
-        if (!_disposed && !token.IsCancellationRequested &&
-            CommunicationClient.ConnectionState == ConnectionState.Connected)
-            QueryStatus();
+        if (_disposed || token.IsCancellationRequested ||
+            CommunicationClient.ConnectionState != ConnectionState.Connected)
+            return Task.CompletedTask;
+        PollSent();
+        QueryStatus();
         return Task.CompletedTask;
     }
 
@@ -134,6 +135,7 @@ public partial class ExtronAnnotator401VideoMatrix : VideoMatrix, IDisposable
         if (line.Length == 0)
             return;
 
+        CommunicationState = CommunicationState.Okay;
         if (SignalPresenceRegex().Match(line) is { Success: true } presence)
             Inputs[0].SetInputStatus(presence.Groups[1].Value == "1"
                 ? ConnectionState.Connected
@@ -174,12 +176,11 @@ public partial class ExtronAnnotator401VideoMatrix : VideoMatrix, IDisposable
         try
         {
             CommunicationClient.Send(command);
-            CommunicationState = CommunicationState.Okay;
         }
         catch (Exception e)
         {
             LogException(e);
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"A send failed: {e.Message}");
         }
     }
 
@@ -219,7 +220,7 @@ public partial class ExtronAnnotator401VideoMatrix : VideoMatrix, IDisposable
         _disposed = true;
         CommunicationClient.ResponseHandlers -= HandleResponse;
         CommunicationClient.ConnectionStateHandlers -= HandleConnectionState;
-        CommunicationClient.ConnectionStateHandlers -= HandleRequestedDisconnect;
+        CommunicationClient.ConnectionStateHandlers -= FollowConnectionState;
         // Stop awaits the worker internally. Run it off the caller's UI context so its
         // continuations can complete even while synchronous Dispose waits for them.
         Task.Run(_pollWorker.Stop).GetAwaiter().GetResult();

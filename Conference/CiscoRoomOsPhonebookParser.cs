@@ -250,7 +250,7 @@ public sealed class CiscoRoomOsPhonebookParser : PhonebookParserBase
             if (_inPhonebookSearchError)
             {
                 LogWarning("Phonebook search failed: {Response}", response);
-                CommunicationState = CommunicationState.Error;
+                ReportCommunicationError($"Phonebook search failed: {response.Trim()}");
                 return;
             }
 
@@ -285,7 +285,7 @@ public sealed class CiscoRoomOsPhonebookParser : PhonebookParserBase
                             return;
                         default:
                             LogInformation("Unhandled ResultInfo key: {Response}", responses[3]);
-                            CommunicationState = CommunicationState.Error;
+                            ReportCommunicationError($"Unhandled ResultInfo key: {responses[3]}");
                             AddEvent(EventType.Error, $"Unhandled ResultInfo key: {responses[3]}");
                             return;
                     }
@@ -294,23 +294,25 @@ public sealed class CiscoRoomOsPhonebookParser : PhonebookParserBase
                 {
                     var loadResult = HandlePhonebookFolderResponse(response, responses);
 
-                    CommunicationState = loadResult.state == EntryLoadState.Error
-                        ? CommunicationState.Error
-                        : CommunicationState.Okay;
+                    if (loadResult.state == EntryLoadState.Error)
+                        ReportCommunicationError($"Unreadable phonebook entry: {response.Trim()}");
+                    else
+                        CommunicationState = CommunicationState.Okay;
                     return;
                 }
                 case "Contact" when responses.Length >= MinimumEntryTokens:
                 {
                     var loadResult = HandlePhonebookContactResponse(response, responses);
 
-                    CommunicationState = loadResult.state == EntryLoadState.Error
-                        ? CommunicationState.Error
-                        : CommunicationState.Okay;
+                    if (loadResult.state == EntryLoadState.Error)
+                        ReportCommunicationError($"Unreadable phonebook entry: {response.Trim()}");
+                    else
+                        CommunicationState = CommunicationState.Okay;
                     return;
                 }
                 default:
                     LogDebug("Unhandled response: {Response}", response);
-                    CommunicationState = CommunicationState.Error;
+                    ReportCommunicationError($"Unhandled response: {response.Trim()}");
                     break;
             }
         }

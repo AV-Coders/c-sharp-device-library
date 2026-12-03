@@ -272,7 +272,7 @@ public class LGCommercial : Display, ISetTopBox
                 ProcessReadRejection(command, response);
                 break;
             default:
-                CommunicationState = CommunicationState.Error;
+                ReportRejected(null, "The display", $"command {command}", response);
                 break;
         }
     }
@@ -402,6 +402,7 @@ public class LGCommercial : Display, ISetTopBox
             return;
         }
 
+        PollSent();
         SendCommand(_powerHeader, PollArgument);
         await Task.Delay(CommandSpacing, TimeProvider, token);
         SendCommand(_inputHeader, PollArgument);

@@ -20,7 +20,8 @@ public abstract class Light : DeviceBase
     protected Light(string name, CommunicationClient client)
         : base(name, client)
     {
-        client.ConnectionStateHandlers -= HandleRequestedDisconnect;
+        client.ConnectionStateHandlers -= FollowConnectionState;
+        CommunicationState = CommunicationState.Unknown;
     }
     
     public uint Brightness

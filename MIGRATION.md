@@ -1,3 +1,146 @@
+# Migrating to the release where CommunicationState gained NotConnected, NotResponding and SendOnly
+
+`CommunicationState` has three new values. They're appended, so the existing values keep their
+integers, which `AVCoders.SignalR.SetTopBox` and other JSON consumers receive:
+
+| Value | Integer | Meaning |
+| --- | --- | --- |
+| `Unknown` | 0 | Nothing heard from the device yet |
+| `NotAttempted` | 1 | Disconnected on request |
+| `Okay` | 2 | The device answered |
+| `Error` | 3 | The protocol broke: a bad reply or checksum, a send that threw, a refused login |
+| `NotConnected` | 4 | A connection is wanted but isn't up |
+| `NotResponding` | 5 | The last 3 polls went unanswered; kept through a drop until a reply or a disconnect on request |
+| `SendOnly` | 6 | A one-way device on a working connection |
+
+A `switch` on `CommunicationState` needs arms for the new values, or its `default` arm takes
+them. A connection that drops without being asked to now shows `NotConnected`, not `NotAttempted`,
+`Unknown` or `Error`, and a device that stops answering polls shows `NotResponding`.
+
+## Where the states come from
+
+`DeviceBase` follows its communication client's `ConnectionState` from construction:
+
+- Disconnected on request: `NotAttempted`.
+- Disconnected, Connecting or Error, not on request: `NotConnected`, unless the device is
+  `NotResponding`, which stays until a reply, a disconnect on request or `DeviceSendsResponses`
+  turning false. `NotConnected` raises no issue; the client's own
+  `connection` issue covers a connection that stays down.
+- Connected: `Unknown` after `NotConnected`, `NotAttempted` or `SendOnly`, or `SendOnly` when
+  `DeviceSendsResponses` is false.
+
+Drivers no longer set `NotAttempted` in their constructors or handle a drop themselves, except
+`CasambiNetwork` and its lights. `CiscoRoomOsVideoMatrix`, `Grandview`, `ServerEdgePdu` and `MagewellDirectorPlus`, which went to
+`Error` when their connection failed, and the DSP drivers, `GlobalCacheContactClosure` and
+`CasambiNetwork`, which went to `Unknown`, now show `NotConnected`.
+
+`DeviceBase.HandleRequestedDisconnect` is renamed `FollowConnectionState`. A driver that
+unsubscribed it to manage the state itself unsubscribes `FollowConnectionState` instead; the base
+constructor has set the starting state from the client by then.
+
+## A device that stops answering
+
+A driver calls `PollSent()` once per poll and sets `Okay` on every reply it can read. With
+`DeviceBase.MaxSilentPolls` (3) polls unanswered, the next `PollSent()` sets `NotResponding` and
+raises the Critical `communication` issue "No reply to the last 3 polls". The next reply sets
+`Okay` and resolves it. `PollSent()` counts nothing while the device is `NotConnected`,
+`NotAttempted` or `Error`, or while `DeviceSendsResponses` is false.
+
+`Okay`, `NotAttempted`, `Error`, the connection going down and `DeviceSendsResponses` turning
+false start the count again. A reconnect the driver makes because the device went silent keeps
+the count, so the device still reaches `NotResponding`: a custom driver calls
+`ReconnectAfterSilence(client)` for it in place of `client.Reconnect()`, as `PjLink`, `QsysEcp`,
+`QsysQrc`, `YamahaXmv` and `BiampTtp` do.
+
+State changes are delivered outside `DeviceBase`'s lock, in the order they happened. A state set
+from inside a `CommunicationStateHandlers` or `OnCommunicationStateChanged` handler is delivered
+after that handler returns, not during it.
+
+Every driver that polls and expects replies feeds this counter, in place of its own:
+
+- `SonyVisca` no longer adds the `No reply to <bytes>` event or the Warning line after three
+  silent polls. The per-command Debug line and the NoReply audit outcome remain.
+- `CecAudioSystem` and `AppleTvCec` lose `MaxUnansweredPolls`.
+- `PjLink` loses its `banner` issue: polls while no banner has arrived count as unanswered.
+- `QsysEcp`, `QsysQrc` and `YamahaXmv` still reconnect after three unanswered status or run-mode
+  queries, and show `NotResponding` where they showed `Error`.
+
+`ExtronSisMatrix` (with `ExtronDtpCpxx`, `ExtronDtp2Cp82`, `ExtronIn16Xx`, `ExtronIn18Xx` and
+`ExtronSw`), `CiscoRoomOs`, `ExtronAnnotator401`, `ExtronAnnotator401VideoMatrix` and
+`ExtronSharelinkPro` set `Okay` on a reply, no longer when a command is sent. A custom driver
+that sets `Okay` on send never reaches `NotResponding`.
+
+## Errors say why
+
+The `communication` issue for `Error` or `NotResponding` carries the reason in place of
+"Device communication error". In a custom driver:
+
+- `ReportCommunicationError(reason)` sets `Error` with `reason` as the issue's text. Setting
+  `CommunicationState = CommunicationState.Error` still works and says "Device communication
+  error".
+- `ReportCommunicationError(reason, issueKey)` sets `Error` and raises the Critical issue under
+  the driver's own key in place of `communication`, so a refused login is one issue, not two. The
+  driver resolves that key when it recovers. `QsysEcp` and `QsysQrc` (`login`), `PjLink`
+  (`password`) and `CasambiNetwork` (`login`, `session`, `api-key`, `wire` and `gateway`) no
+  longer raise a `communication` issue as well as their own.
+
+## Rejected commands
+
+A device rejecting a command is no longer a communication fault: the state stays `Okay`, the
+momentary `rejected-command` issue is raised, and the action's audit entry is marked Rejected.
+`SonyVisca`, `LGCommercial`, `SamsungMdc`, `BlustreamAmf41W` and `LumensLc300` used to set
+`Error` on a rejection. A custom driver calls `ReportRejected(triggerId, rejectedBy, command,
+reply)`, which raises the issue `<rejectedBy> rejected <command> with <reply>`.
+
+## DeviceSendsResponses is on DeviceBase
+
+`DeviceSendsResponses` moved from `CameraBase` to `DeviceBase`, so every device has it. While
+it is false, the device shows `SendOnly` while connected, and neither a reply nor silence sets
+`Okay` or `NotResponding`, and polls aren't counted. `SonyVisca`, `AverVisca`,
+`MotoluxBlindTransmitter` and `ScreenTechnicsConnect` used to report `Okay` as each command was
+sent, and `NovaStarH5`, `SonyRest` and `SonySerialControl` stayed `NotAttempted`.
+
+Only drivers that can work without replies let it be set. `CameraBase` keeps its public setter,
+so `new AverVisca(client, "Cam", presets) { DeviceSendsResponses = false }` still compiles.
+`CecDisplay`, `CecAudioSystem` and `AppleTvCec` set it false and don't poll when `pollTime` is 0
+or less; `CecDisplay` used to start its poll worker with it anyway. `MotoluxBlindTransmitter`,
+`ScreenTechnicsConnect`, `NovaStarH5`, `SonyRest`, `SonySerialControl`, `LumensCL510` and
+`LumensCL511` are always false. Setting it true on a Lumens camera logs a warning and leaves the
+communication state as it is.
+
+## CecAudioSystem extends DeviceBase
+
+`CecAudioSystem` derives from `DeviceBase` instead of `VolumeControl`, as `Display` does below.
+Its volume is `soundbar.Audio`:
+
+```csharp
+// Before
+List<VolumeControl> levels = [soundbar];
+
+// After
+List<VolumeControl> levels = [soundbar.Audio];
+```
+
+`Type`, `SaveLevel` and `RestoreLevel` are on `Audio` only. The soundbar keeps its volume, mute,
+power and communication members, and matches `DeviceBase` in type checks, with the same
+consequences listed for `Display`. `Display.Audio` and `CecAudioSystem.Audio` are each a
+`ForwardingVolumeControl` (`AVCoders.Core`), which sends level and mute commands to the
+`IVolumeCommands` it wraps.
+
+## Removed public members
+
+| Removed | Use instead |
+| --- | --- |
+| `CecAudioSystem.MaxUnansweredPolls`, `AppleTvCec.MaxUnansweredPolls` | `DeviceBase.MaxSilentPolls` |
+| `PjLink.BannerIssueKey`, `PjLink.MissedBannerReconnectLimit` | The `communication` issue |
+| `DeviceBase.HandleRequestedDisconnect` (protected) | `FollowConnectionState` |
+| `CecAudioSystem.Type`, `SaveLevel()`, `RestoreLevel()` | The same members on `CecAudioSystem.Audio` |
+| `GlobalCacheContactClosure.RejectedIssueKey` | `DeviceBase.RejectedCommandIssueKey`, the same `rejected-command` |
+| `NavDeviceBase.CommunicationState`, `NavDeviceBase.CommunicationStateHandlers` | None: nothing set them, so they always read `Unknown` |
+
+`YamahaXmv.RejectedCommandIssueKey` still compiles: it's now `DeviceBase.RejectedCommandIssueKey`,
+with the same value.
+
 # Migrating to the release where Display extends DeviceBase
 
 `Display` derives from `DeviceBase` instead of `VolumeControl`, so a display is no longer a

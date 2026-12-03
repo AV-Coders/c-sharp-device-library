@@ -3,8 +3,7 @@ using AVCoders.Core;
 
 namespace AVCoders.Dsp;
 
-/// <summary>A CEC audio system (soundbar or AVR at logical address 5) as one <see cref="VolumeControl"/>, driven by volume and mute key presses; not a <see cref="Dsp"/>.</summary>
-public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDisposable
+public class CecAudioSystem : DeviceBase, IVolumeCommands, IDisposable
 {
     public const byte LogicalAddressAudioSystem = 0x05;
     public const byte LogicalAddressPlayback1 = 0x04;
@@ -46,7 +45,6 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
     private const int AudioStatusVolumeMask = 0x7F;
     private const int AudioStatusVolumeUnknown = 0x7F;
 
-    public const int MaxUnansweredPolls = 3;
     public const int DefaultVolumeStep = 2;
     public static readonly TimeSpan StatusReadDelayAfterKey = TimeSpan.FromMilliseconds(300);
     private const int MaxWalkPasses = 2;
@@ -57,19 +55,7 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
     private static readonly TimeSpan ReplyTimeout = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(1);
 
-    public CommunicationStateHandler? CommunicationStateHandlers;
-    public PowerStateHandler? PowerStateHandlers;
-    public PowerStateHandler? DesiredPowerStateHandlers;
-    public event Action<PowerState>? OnPowerStateChanged;
-    public event Action<PowerState>? OnDesiredPowerStateChanged;
-    public event Action<CommunicationState>? OnCommunicationStateChanged;
-    public readonly CommunicationClient CommunicationClient;
-    CommunicationClient IHasCommunicationClient.CommunicationClient => CommunicationClient;
-    protected const string CommunicationIssueKey = "communication";
-    private PowerState _powerState = PowerState.Unknown;
-    private PowerState _desiredPowerState = PowerState.Unknown;
-    private CommunicationState _communicationState = CommunicationState.Unknown;
-
+    private readonly ForwardingVolumeControl _audio;
     private readonly SerialClient _cecStream;
     private readonly char _commandHeader;
     private readonly char _responseHeader;
@@ -93,7 +79,6 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
     private bool _disposed;
     private MuteState _mute = MuteState.Unknown;
     private bool _discovered;
-    private int _unansweredPolls;
     private TaskCompletionSource _nextAudioStatus = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _targetLevel = -1;
     private Task? _walkTask;
@@ -128,12 +113,14 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
 
     internal CecAudioSystem(SerialClient cecStream, string name, byte audioSystemLogicalAddress, byte ownLogicalAddress, int pollTime,
         TimeProvider? timeProvider)
-        : base(name, VolumeType.Speaker)
+        : base(name, cecStream)
     {
+        _audio = new ForwardingVolumeControl(name, VolumeType.Speaker, this);
+        _audio.VolumeLevelHandlers += x => AddEvent(EventType.Volume, x.ToString());
+        _audio.MuteStateHandlers += x => AddEvent(EventType.Volume, $"Mute: {x.ToString()}");
         _timeProvider = timeProvider ?? TimeProvider.System;
         _lastSendTimestamp = _timeProvider.GetTimestamp() - _timeProvider.TimestampFrequency;
         _cecStream = cecStream;
-        CommunicationClient = cecStream;
         if (audioSystemLogicalAddress > MaxLogicalAddress || ownLogicalAddress > MaxLogicalAddress)
         {
             _logicalAddressError = $"CEC logical addresses are 0x00 to 0x0E, the audio system is 0x{audioSystemLogicalAddress:X2} and this device is 0x{ownLogicalAddress:X2}";
@@ -145,8 +132,7 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
         _cecStream.ResponseHandlers += HandleResponse;
         _cecStream.ConnectionStateHandlers += AddConnectionEvent;
         _cecStream.ConnectionStateHandlers += HandleConnectionState;
-        _cecStream.ConnectionStateHandlers += HandleRequestedDisconnect;
-        CommunicationState = CommunicationState.NotAttempted;
+        DeviceSendsResponses = pollTime > 0;
         if (pollTime <= 0 || _logicalAddressError != null)
             return;
         _pollWorker = new ThreadWorker(Poll, TimeSpan.FromSeconds(pollTime), false, _timeProvider);
@@ -159,51 +145,47 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
         RestartPolling();
     }
 
-    public PowerState PowerState
+    public VolumeControl Audio => _audio;
+
+    public int Volume
     {
-        get => _powerState;
-        protected set
-        {
-            if (_powerState == value)
-                return;
-            _powerState = value;
-            AddEvent(EventType.Power, value.ToString());
-            PowerStateHandlers?.Invoke(value);
-            OnPowerStateChanged?.Invoke(value);
-        }
+        get => _audio.Volume;
+        protected set => _audio.ReportVolume(value);
     }
 
-    public PowerState DesiredPowerState
+    public MuteState MuteState
     {
-        get => _desiredPowerState;
-        protected set
-        {
-            if (_desiredPowerState == value)
-                return;
-            _desiredPowerState = value;
-            AddEvent(EventType.Power, $"Desired power state is now {value.ToString()}");
-            DesiredPowerStateHandlers?.Invoke(value);
-            OnDesiredPowerStateChanged?.Invoke(value);
-        }
+        get => _audio.MuteState;
+        protected set => _audio.ReportMuteState(value);
     }
 
-    public CommunicationState CommunicationState
+    public VolumeLevelHandler? VolumeLevelHandlers
     {
-        get => _communicationState;
-        protected set
-        {
-            if (_communicationState == value)
-                return;
-            _communicationState = value;
-            AddEvent(EventType.DriverState, value.ToString());
-            if (value == CommunicationState.Error)
-                RaiseOngoingIssue(CommunicationIssueKey, "Device communication error", IssueSeverity.Critical);
-            else if (value is CommunicationState.Okay or CommunicationState.NotAttempted)
-                ResolveIssue(CommunicationIssueKey);
-            CommunicationStateHandlers?.Invoke(value);
-            OnCommunicationStateChanged?.Invoke(value);
-        }
+        get => _audio.VolumeLevelHandlers;
+        set => _audio.VolumeLevelHandlers = value;
     }
+
+    public MuteStateHandler? MuteStateHandlers
+    {
+        get => _audio.MuteStateHandlers;
+        set => _audio.MuteStateHandlers = value;
+    }
+
+    public event Action<int>? OnVolumeChanged
+    {
+        add => _audio.OnVolumeChanged += value;
+        remove => _audio.OnVolumeChanged -= value;
+    }
+
+    public event Action<MuteState>? OnMuteStateChanged
+    {
+        add => _audio.OnMuteStateChanged += value;
+        remove => _audio.OnMuteStateChanged -= value;
+    }
+
+    public bool SupportsLevel => true;
+
+    public bool SupportsMute => true;
 
     private void AddConnectionEvent(ConnectionState connectionState) => AddEvent(EventType.Connection, connectionState.ToString());
 
@@ -222,13 +204,6 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
             if (!_disposed)
                 _pollWorker?.Restart();
         }
-    }
-
-    private void HandleRequestedDisconnect(ConnectionState connectionState)
-    {
-        if (CommunicationClient.DesiredConnectionState != ConnectionState.Disconnected)
-            return;
-        CommunicationState = CommunicationState.NotAttempted;
     }
 
     private Task Poll(CancellationToken token)
@@ -252,22 +227,21 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
         {
             if (!_discovered)
                 await SendDiscovery();
-            int unansweredPolls;
-            lock (_pollsLock)
-                unansweredPolls = _unansweredPolls++;
-            if (unansweredPolls >= MaxUnansweredPolls && CommunicationState != CommunicationState.Error)
-            {
-                LogWarning("No answer to the last {Count} audio status polls", unansweredPolls);
-                CommunicationState = CommunicationState.Error;
-                PowerState = PowerState.Unknown;
-                lock (_muteLock)
-                    _mute = MuteState.Unknown;
-                PublishMute();
-                IsLevelKnown = false;
-                _discovered = false;
-            }
+            PollSent();
+            if (CommunicationState == CommunicationState.NotResponding)
+                ForgetTheAudioSystem();
             await RequestAudioStatus();
         }
+    }
+
+    private void ForgetTheAudioSystem()
+    {
+        PowerState = PowerState.Unknown;
+        lock (_muteLock)
+            _mute = MuteState.Unknown;
+        PublishMute();
+        IsLevelKnown = false;
+        _discovered = false;
     }
 
     /// <summary>Queries the physical address, name, vendor, CEC version, system audio mode and power into <see cref="LogBase.Details"/>.</summary>
@@ -315,8 +289,6 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
                 return;
 
             CommunicationState = CommunicationState.Okay;
-            lock (_pollsLock)
-                _unansweredPolls = 0;
 
             switch (frame[1])
             {
@@ -556,14 +528,14 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
     private int PressesFor(int levels) => (levels + VolumeStep - 1) / VolumeStep;
 
     /// <summary>Raises the level by about <paramref name="amount"/> percent, rounded up to whole presses of <see cref="VolumeStep"/>.</summary>
-    public override void LevelUp(int amount)
+    public void LevelUp(int amount)
     {
         using (PushProperties("LevelUp"))
             SendLevelKeys(VolumeUpKey, amount);
     }
 
     /// <summary>Lowers the level by about <paramref name="amount"/> percent, rounded up to whole presses of <see cref="VolumeStep"/>.</summary>
-    public override void LevelDown(int amount)
+    public void LevelDown(int amount)
     {
         using (PushProperties("LevelDown"))
             SendLevelKeys(VolumeDownKey, amount);
@@ -581,7 +553,7 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
     }
 
     /// <summary>Walks the level to <paramref name="percentage"/> with key presses in the background; a call mid-walk retargets it.</summary>
-    public override void SetLevel(int percentage) => _ = SetLevelAsync(percentage);
+    public void SetLevel(int percentage) => _ = SetLevelAsync(percentage);
 
     /// <summary><see cref="SetLevel"/> as a task that completes when the walk has finished or given up.</summary>
     public Task SetLevelAsync(int percentage)
@@ -700,7 +672,7 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
     }
 
     /// <summary>Sends the Mute toggle key only if the last reported mute state differs; reads it first in the background if never reported.</summary>
-    public override void SetAudioMute(MuteState state) => _ = SetAudioMuteAsync(state);
+    public void SetAudioMute(MuteState state) => _ = SetAudioMuteAsync(state);
 
     /// <summary><see cref="SetAudioMute"/> as a task that completes once the key has been sent, skipped, or the read-first has given up.</summary>
     public Task SetAudioMuteAsync(MuteState state)
@@ -745,7 +717,7 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
     }
 
     /// <summary>Sends the Mute toggle key once.</summary>
-    public override void ToggleAudioMute()
+    public void ToggleAudioMute()
     {
         using (PushProperties("ToggleAudioMute"))
         {
@@ -780,7 +752,7 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
     }
 
     /// <summary>No-op: the Sonos Beam is always On over CEC.</summary>
-    public void PowerOn()
+    public override void PowerOn()
     {
         using (PushProperties("PowerOn"))
             LogInformation("PowerOn is a no-op: the audio system does not wake or sleep over CEC");
@@ -788,7 +760,7 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
     }
 
     /// <summary>No-op: the Sonos Beam acknowledges Standby but stays On.</summary>
-    public void PowerOff()
+    public override void PowerOff()
     {
         using (PushProperties("PowerOff"))
             LogInformation("PowerOff is a no-op: the audio system ignores Standby and stays On");
@@ -807,7 +779,7 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
         _cecStream.ResponseHandlers -= HandleResponse;
         _cecStream.ConnectionStateHandlers -= AddConnectionEvent;
         _cecStream.ConnectionStateHandlers -= HandleConnectionState;
-        _cecStream.ConnectionStateHandlers -= HandleRequestedDisconnect;
+        _cecStream.ConnectionStateHandlers -= FollowConnectionState;
         if (_pollWorker != null)
         {
             Task.Run(_pollWorker.Stop).GetAwaiter().GetResult();
@@ -818,6 +790,7 @@ public class CecAudioSystem : VolumeControl, IDevice, ICommunicationDevice, IDis
             _statusReadTimer?.Dispose();
             _statusReadTimer = null;
         }
+        LogBaseRegistry.Deregister(_audio);
         LogBaseRegistry.Deregister(this);
         GC.SuppressFinalize(this);
     }

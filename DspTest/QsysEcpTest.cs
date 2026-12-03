@@ -504,6 +504,17 @@ public class QsysEcpTest
     [Theory]
     [InlineData("login_required")]
     [InlineData("login_failed")]
+    public void HandleResponse_GivenALoginReply_RaisesOneCriticalIssue(string reply)
+    {
+        _mockClient.Object.ResponseHandlers!.Invoke($"{reply}\r\n");
+
+        var issue = Assert.Single(_dsp.GetOngoingIssues());
+        Assert.Equal((QsysEcp.LoginIssueKey, IssueSeverity.Critical), (issue.Key, issue.Severity));
+    }
+
+    [Theory]
+    [InlineData("login_required")]
+    [InlineData("login_failed")]
     public void HandleResponse_GivenALoginReply_ReportsAnErrorUntilTheCoreAnswersAStatus(string reply)
     {
         _mockClient.Object.ResponseHandlers!.Invoke($"{reply}\r\n");
@@ -561,19 +572,19 @@ public class QsysEcpTest
     }
 
     [Fact]
-    public void Constructor_BeforeTheFirstConnect_ReportsUnknownNotError()
+    public void Constructor_BeforeTheFirstConnect_ReportsNotConnectedNotError()
     {
         var client = new TestTcpClient();
         var dsp = Create(client);
 
         client.SetConnectionState(ConnectionState.Disconnected);
 
-        Assert.Equal(CommunicationState.Unknown, dsp.CommunicationState);
+        Assert.Equal(CommunicationState.NotConnected, dsp.CommunicationState);
         Assert.DoesNotContain(dsp.GetOngoingIssues(), i => i.Key == CommunicationIssueKey);
     }
 
     [Fact]
-    public void HandleConnectionState_GivenADisconnect_ReportsUnknown()
+    public void HandleConnectionState_GivenADisconnect_ReportsNotConnected()
     {
         var client = new TestTcpClient();
         client.SetConnectionState(ConnectionState.Connected);
@@ -583,7 +594,7 @@ public class QsysEcpTest
 
         client.SetConnectionState(ConnectionState.Disconnected);
 
-        Assert.Equal(CommunicationState.Unknown, dsp.CommunicationState);
+        Assert.Equal(CommunicationState.NotConnected, dsp.CommunicationState);
     }
 
     [Fact]
@@ -624,7 +635,7 @@ public class QsysEcpTest
     }
 
     [Fact]
-    public async Task Poll_GivenThreeMissedStatusReplies_ReportsAnErrorAndReconnectsUntilTheCoreAnswers()
+    public async Task Poll_GivenThreeMissedStatusReplies_ReportsNotRespondingAndReconnectsUntilTheCoreAnswers()
     {
         var client = new TestTcpClient();
         client.SetConnectionState(ConnectionState.Connected);
@@ -633,12 +644,12 @@ public class QsysEcpTest
         for (int i = 0; i < QsysEcp.MaxUnansweredStatusRequests; i++)
             await dsp.PollNow();
         Assert.Equal(0, client.Reconnects);
-        Assert.NotEqual(CommunicationState.Error, dsp.CommunicationState);
+        Assert.NotEqual(CommunicationState.NotResponding, dsp.CommunicationState);
 
         await dsp.PollNow();
 
         Assert.Equal(1, client.Reconnects);
-        Assert.Equal(CommunicationState.Error, dsp.CommunicationState);
+        Assert.Equal(CommunicationState.NotResponding, dsp.CommunicationState);
         var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key == QsysEcp.UnansweredStatusIssueKey);
         Assert.Equal(IssueSeverity.Major, issue.Severity);
 

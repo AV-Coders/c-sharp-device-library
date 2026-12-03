@@ -31,13 +31,7 @@ public class LumensCL510 : CameraBase
         DeviceSendsResponses = false;
     }
 
-    protected override void OnDeviceSendsResponsesChanged()
-    {
-        if (!DeviceSendsResponses)
-            return;
-        LogWarning("This driver never reads replies, so DeviceSendsResponses stays false");
-        DeviceSendsResponses = false;
-    }
+    protected override bool ReadsReplies => false;
 
     private void Send(byte command, byte p1 = 0x00, byte p2 = 0x00, byte p3 = 0x00) =>
         CommunicationClient.Send([0xA0, command, p1, p2, p3, 0xAF]);

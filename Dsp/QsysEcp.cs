@@ -350,9 +350,7 @@ public class QsysEcp : QsysDsp
     private void HandleLoginRequired(string line)
     {
         ResetUnansweredStatus();
-        RaiseOngoingIssue(LoginIssueKey, $"The Core needs an ECP login, which this driver does not support: {line}",
-            IssueSeverity.Critical);
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError($"The Core needs an ECP login, which this driver does not support: {line}", LoginIssueKey);
     }
 
     private void HandleConnectionClosed(string line)
@@ -434,10 +432,6 @@ public class QsysEcp : QsysDsp
                 BuildChangeGroups();
                 GetAllControlStates();
                 FetchCoreManagerInfo();
-            }
-            else
-            {
-                ShowNotConnected();
             }
         }
     }

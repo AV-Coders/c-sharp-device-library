@@ -395,8 +395,11 @@ public class MagewellDirectorPlus : Recorder
 
     private void SendCommand(string pathAndQuery) => _ = _restClient.Get(new Uri(pathAndQuery, UriKind.Relative));
 
-    private Task PollState(CancellationToken token) =>
-        _restClient.Post(StateMachineUri, $"{{\"client\":\"{InstanceUid}\"}}", JsonContentType);
+    private Task PollState(CancellationToken token)
+    {
+        PollSent();
+        return _restClient.Post(StateMachineUri, $"{{\"client\":\"{InstanceUid}\"}}", JsonContentType);
+    }
 
     private Task PollMixer(CancellationToken token) => _restClient.Get(MixerUri);
 
@@ -415,9 +418,6 @@ public class MagewellDirectorPlus : Recorder
                 case ConnectionState.Connected:
                     _ = _restClient.Get(SceneListUri);
                     _ = _restClient.Get(StreamListUri);
-                    break;
-                case ConnectionState.Error:
-                    CommunicationState = CommunicationState.Error;
                     break;
             }
         }
@@ -500,7 +500,7 @@ public class MagewellDirectorPlus : Recorder
         var reply = ReadReply(response);
         if (reply == null)
         {
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"Unreadable state reply: HTTP {(int)response.StatusCode}");
             return;
         }
 

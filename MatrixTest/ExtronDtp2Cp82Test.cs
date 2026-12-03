@@ -318,11 +318,15 @@ public class ExtronDtp2Cp82Test
     }
 
     [Fact]
-    public void RouteAV_SendsTheCommandAndReportsCommunicationIsOkay()
+    public void RouteAV_SendsTheCommand_AndReportsOkayOnceTheSwitcherReplies()
     {
         _switcher.RouteAV(6, 2);
 
         _mockClient.Verify(x => x.Send("6*2!"), Times.Once);
+        Assert.Equal(CommunicationState.Unknown, _switcher.CommunicationState);
+
+        Respond("In6*2 All");
+
         Assert.Equal(CommunicationState.Okay, _switcher.CommunicationState);
     }
 
@@ -534,6 +538,18 @@ public class ExtronDtp2Cp82Test
         SendPoll();
 
         Assert.Equal([$"{EscapeHeader}0LS\r", TemperatureQuery], sent);
+    }
+
+    [Fact]
+    public void SendPoll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
+    {
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            SendPoll();
+        Assert.Equal(CommunicationState.NotResponding, _switcher.CommunicationState);
+
+        Respond(ExtronBenchCaptures.Dtp2Cp82SignalPresenceReply);
+
+        Assert.Equal(CommunicationState.Okay, _switcher.CommunicationState);
     }
 
     [Fact]

@@ -16,7 +16,6 @@ public class Grandview : Motor
     {
         _comms = comms;
         _comms.HttpResponseHandlers += HandleResponse;
-        _comms.ConnectionStateHandlers += HandleConnectionState;
     }
 
     private void HandleResponse(HttpResponseMessage response)
@@ -28,14 +27,7 @@ public class Grandview : Motor
         }
         using (PushProperties())
             LogWarning("{Uri} returned {StatusCode} {ReasonPhrase}", response.RequestMessage?.RequestUri, (int)response.StatusCode, response.ReasonPhrase);
-        CommunicationState = CommunicationState.Error;
-    }
-
-    private void HandleConnectionState(ConnectionState connectionState)
-    {
-        if (connectionState != ConnectionState.Error)
-            return;
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError($"{response.RequestMessage?.RequestUri} returned HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
     }
 
     public override void Raise()

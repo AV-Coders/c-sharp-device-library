@@ -206,11 +206,29 @@ public class SonyViscaSerialTest
     }
 
     [Fact]
-    public void HandleResponse_Error_SetsCommunicationStateError()
+    public void HandleResponse_Error_StaysOkayAndRaisesAMomentaryRejection()
     {
         _mockClient.Object.ResponseByteHandlers!.Invoke([0x90, 0x61, 0x41, 0xFF]);
 
-        Assert.Equal(CommunicationState.Error, _viscaCamera.CommunicationState);
+        Assert.Equal(CommunicationState.Okay, _viscaCamera.CommunicationState);
+        var issue = Assert.Single(_viscaCamera.GetIssues());
+        Assert.Equal((DeviceBase.RejectedCommandIssueKey, IssueStatus.Momentary, "The camera rejected a command with Command not executable (90-61-41-FF)"),
+            (issue.Key, issue.Status, issue.Message));
+    }
+
+    [Fact]
+    public void HandleResponse_ErrorAfterRecallPreset_RecordsOneRejectedOutcome()
+    {
+        var target = $"Camera-{Guid.NewGuid()}";
+        Trigger.Start();
+        Audit.Record(target, "Recall", "Lectern");
+        _viscaCamera.RecallPreset(1);
+        Trigger.Start();
+
+        _mockClient.Object.ResponseByteHandlers!.Invoke([0x90, 0x62, 0x41, 0xFF]);
+
+        var outcome = Assert.Single(Assert.Single(Audit.GetEntries(), entry => entry.Target == target).Outcomes);
+        Assert.Equal((AuditOutcomeKind.Rejected, "recall preset Lectern answered Command not executable (90-62-41-FF)"), (outcome.Kind, outcome.Detail));
     }
 
     [Fact]
@@ -766,7 +784,7 @@ public class SonyViscaSerialTest
     {
         _mockClient.Object.ResponseByteHandlers!.Invoke([0x90, 0x41, 0xFF, 0x90, 0x61, 0x41, 0xFF]);
 
-        Assert.Equal(CommunicationState.Error, _viscaCamera.CommunicationState);
+        Assert.Single(_viscaCamera.GetIssues(), issue => issue.Key == DeviceBase.RejectedCommandIssueKey);
     }
 
     [Fact]
@@ -948,7 +966,7 @@ public class SonyViscaSerialTest
     {
         _viscaCamera.PowerOn();
 
-        Assert.Equal(CommunicationState.NotAttempted, _viscaCamera.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _viscaCamera.CommunicationState);
 
         _mockClient.Object.ResponseByteHandlers!.Invoke([0x90, 0x41, 0xFF]);
 
@@ -956,13 +974,15 @@ public class SonyViscaSerialTest
     }
 
     [Fact]
-    public void PowerOn_WhenTheDeviceDoesNotSendResponses_SetsTheCommunicationStateOkay()
+    public void PowerOn_WhenTheDeviceDoesNotSendResponses_ShowsSendOnlyEvenAfterAReply()
     {
-        _viscaCamera.DeviceSendsResponses = false;
+        var client = new ConnectedClient();
+        var camera = new SonyVisca(client, false, "Test Cam", new Dictionary<int, string>()) { DeviceSendsResponses = false };
 
-        _viscaCamera.PowerOn();
+        camera.PowerOn();
+        client.ResponseByteHandlers!.Invoke([0x90, 0x41, 0xFF]);
 
-        Assert.Equal(CommunicationState.Okay, _viscaCamera.CommunicationState);
+        Assert.Equal(CommunicationState.SendOnly, camera.CommunicationState);
     }
 
     [Fact]
@@ -1107,11 +1127,12 @@ public class SonyViscaIpTest
     }
 
     [Fact]
-    public void HandleResponse_Error_SetsCommunicationStateError()
+    public void HandleResponse_Error_StaysOkayAndRaisesAMomentaryRejection()
     {
         _mockClient.Object.ResponseByteHandlers!.Invoke([0x01, 0x11, 0x00, 0x04, 0xFF, 0xFF, 0xFF, 0x01, 0x90, 0x61, 0x41, 0xFF]);
 
-        Assert.Equal(CommunicationState.Error, _viscaCamera.CommunicationState);
+        Assert.Equal(CommunicationState.Okay, _viscaCamera.CommunicationState);
+        Assert.Equal(IssueStatus.Momentary, Assert.Single(_viscaCamera.GetIssues(), issue => issue.Key == DeviceBase.RejectedCommandIssueKey).Status);
     }
 
     [Fact]
@@ -1285,7 +1306,7 @@ public class SonyViscaIpTest
         var exception = Record.Exception(() => _mockClient.Object.ResponseByteHandlers!.Invoke(response));
 
         Assert.Null(exception);
-        Assert.Equal(CommunicationState.NotAttempted, _viscaCamera.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _viscaCamera.CommunicationState);
         Assert.DoesNotContain(_viscaCamera.Events, e => e.Type == EventType.Error);
     }
 
@@ -1763,13 +1784,12 @@ public class SonyViscaStatusTest
         var client = new ConnectedClient();
         var camera = new SonyVisca(client, true, "Test Camera", new Dictionary<int, string>());
         await SonyViscaPolling.InvokePoll(camera);
-        var communicationState = camera.CommunicationState;
 
         client.ResponseByteHandlers!.Invoke([0x01, 0x11, 0x00, 0x04, 0xFF, 0xFF, 0xFF, 0x01, ..SonyViscaPolling.SyntaxErrorReply]);
 
         Assert.Contains(new DeviceDetail("Model ID", "Not supported: 90-60-02-FF", DetailTone.Normal), camera.Details);
         Assert.Empty(camera.GetIssues());
-        Assert.Equal(communicationState, camera.CommunicationState);
+        Assert.Equal(CommunicationState.Okay, camera.CommunicationState);
     }
 }
 
@@ -1802,41 +1822,38 @@ public class SonyViscaSilentCameraTest
         var issue = Assert.Single(camera.GetOngoingIssues());
         Assert.Equal("communication", issue.Key);
         Assert.Equal(IssueSeverity.Critical, issue.Severity);
-        Assert.Equal("Device communication error", issue.Message);
+        Assert.Equal("No reply to the last 3 polls", issue.Message);
     }
 
     [Fact]
-    public async Task ThreeSilentPollsOverIp_SetCommunicationToErrorWithTheCriticalIssueAndNoVersionReadIssue()
+    public async Task ThreeSilentPollsOverIp_SetNotRespondingWithTheCriticalIssueAndNoVersionReadIssue()
     {
         var camera = new SonyVisca(_client, true, "Test Camera", new Dictionary<int, string>());
         await PollAsync(camera, 3);
 
-        Assert.Equal(CommunicationState.NotAttempted, camera.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, camera.CommunicationState);
         Assert.Empty(camera.GetIssues());
 
         await SonyViscaPolling.InvokePoll(camera);
 
         Assert.Equal(CourtBenchFirstFourPollsOverIp.Select(hex => Convert.FromHexString(hex)), _client.Sent);
-        Assert.Equal(CommunicationState.Error, camera.CommunicationState);
+        Assert.Equal(CommunicationState.NotResponding, camera.CommunicationState);
         AssertOnlyTheCommunicationIssue(camera);
-        Assert.Contains(camera.Events, e => e.Type == EventType.Error &&
-            e.Info == "No reply to 01-10-00-05-FF-FF-FF-04-81-09-04-00-FF, 01-10-00-05-FF-FF-FF-05-81-09-00-02-FF");
     }
 
     [Fact]
-    public async Task ThreeSilentPollsWithoutIpHeaders_SetCommunicationToErrorWithTheCriticalIssueAndNoVersionReadIssue()
+    public async Task ThreeSilentPollsWithoutIpHeaders_SetNotRespondingWithTheCriticalIssueAndNoVersionReadIssue()
     {
         var camera = new SonyVisca(_client, false, "Test Cam", new Dictionary<int, string>(), 1, 30, _time);
         await PollAsync(camera, 3);
 
-        Assert.Equal(CommunicationState.NotAttempted, camera.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, camera.CommunicationState);
         Assert.Empty(camera.GetIssues());
 
         await SonyViscaPolling.InvokePoll(camera);
 
-        Assert.Equal(CommunicationState.Error, camera.CommunicationState);
+        Assert.Equal(CommunicationState.NotResponding, camera.CommunicationState);
         AssertOnlyTheCommunicationIssue(camera);
-        Assert.Contains(camera.Events, e => e.Type == EventType.Error && e.Info == "No reply to 81-09-04-00-FF, 81-09-00-02-FF");
     }
 
     [Fact]
@@ -1890,8 +1907,19 @@ public class SonyViscaSilentCameraTest
         await PollAsync(camera, 4);
 
         Assert.Equal(4, _client.Sent.Count(sent => sent.SequenceEqual(SonyViscaPolling.PanTiltStatusInquiry)));
-        Assert.Equal(CommunicationState.Error, camera.CommunicationState);
+        Assert.Equal(CommunicationState.NotResponding, camera.CommunicationState);
         AssertOnlyTheCommunicationIssue(camera);
+    }
+
+    [Fact]
+    public async Task SilentPollsOfACameraThatSendsNoResponses_StaySendOnly()
+    {
+        var camera = new SonyVisca(_client, false, "Test Cam", new Dictionary<int, string>(), 1, 30, _time) { DeviceSendsResponses = false };
+
+        await PollAsync(camera, DeviceBase.MaxSilentPolls + 1);
+
+        Assert.Equal(CommunicationState.SendOnly, camera.CommunicationState);
+        Assert.Empty(camera.GetOngoingIssues());
     }
 }
 

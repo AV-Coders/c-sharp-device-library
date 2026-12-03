@@ -27,7 +27,7 @@ public class ColorlightDeviceControlProtocolClassBTest
     [Fact]
     public void Heartbeat_UpdatesTheCommunicationState()
     {
-        Assert.Equal(CommunicationState.NotAttempted, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _display.CommunicationState);
 
         _mockClient.Object.ResponseByteHandlers!.Invoke([0x99, 0x99, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00]);
 

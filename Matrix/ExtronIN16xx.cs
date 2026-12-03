@@ -107,7 +107,6 @@ public partial class ExtronIn16Xx : ExtronSisMatrix
         _settings = new SettingsTracker(this);
         _numberOfInputs = numberOfInputs;
         PowerState = PowerState.Unknown;
-        CommunicationState = CommunicationState.NotAttempted;
         _pollWorker = new ThreadWorker(Poll, TimeSpan.FromSeconds(20), true, TimeProvider);
         _pollWorker.Restart();
         communicationClient.ConnectionStateHandlers += HandleConnectionState;
@@ -330,6 +329,7 @@ public partial class ExtronIn16Xx : ExtronSisMatrix
         if (CommunicationClient.ConnectionState != ConnectionState.Connected)
             return Task.CompletedTask;
         ReportMissedReplies();
+        PollSent();
         Send(VerboseModeQuery);
         QueryStatus();
         QuerySettings();

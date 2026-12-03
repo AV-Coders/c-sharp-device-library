@@ -379,7 +379,7 @@ public class TemperzoneUc8 : DeviceBase, IDisposable, IAsyncDisposable
     private async Task RunTeardown()
     {
         CommunicationClient.ConnectionStateHandlers -= HandleConnectionState;
-        CommunicationClient.ConnectionStateHandlers -= HandleRequestedDisconnect;
+        CommunicationClient.ConnectionStateHandlers -= FollowConnectionState;
         await _pollWorker.Stop();
         ushort mask;
         lock (_controlLock)
@@ -470,7 +470,7 @@ public class TemperzoneUc8 : DeviceBase, IDisposable, IAsyncDisposable
         _pollCycle++;
 
         if (successes == 0 && failures > 0)
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"Every block read in the poll failed ({failures})");
         else if (successes > 0)
             CommunicationState = CommunicationState.Okay;
         UpdateWatchdogRisk(successes > 0);
@@ -1518,6 +1518,6 @@ public class TemperzoneUc8 : DeviceBase, IDisposable, IAsyncDisposable
     {
         using (PushProperties(nameof(HandleWriteFailure)))
             LogException(e);
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError($"A write failed: {e.Message}");
     }
 }

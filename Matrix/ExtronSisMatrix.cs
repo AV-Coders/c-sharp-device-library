@@ -5,7 +5,6 @@ namespace AVCoders.Matrix;
 
 public abstract partial class ExtronSisMatrix : VideoMatrix
 {
-    private protected const string RejectedCommandIssueKey = "rejected-command";
     private const int MaxMissedReplies = 3;
     private static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(5);
     private protected readonly TimeProvider TimeProvider;
@@ -41,12 +40,11 @@ public abstract partial class ExtronSisMatrix : VideoMatrix
                         dropped.Command.Name, SentCommandTracker<ExtronSisCommand>.MaxCommands);
                 CommunicationClient.Send(command.Text);
             }
-            CommunicationState = CommunicationState.Okay;
         }
         catch (Exception e)
         {
             LogException(e);
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"A send failed: {e.Message}");
         }
     }
 
@@ -68,6 +66,7 @@ public abstract partial class ExtronSisMatrix : VideoMatrix
 
     private protected IDisposable TakeReply(string line)
     {
+        CommunicationState = CommunicationState.Okay;
         var tie = ExtronSisTie.Parse(line);
         return Trigger.Resume(_sent.TakeReply(command => command.IsAnsweredBy(line, tie))?.TriggerId);
     }
@@ -126,18 +125,21 @@ public abstract partial class ExtronSisMatrix : VideoMatrix
         using (Trigger.Resume(rejected.TriggerId))
         using (PushProperties())
         {
-            Audit.RecordOutcome(rejected.TriggerId, AuditOutcomeKind.Rejected, Name, $"{rejected.Command.Name} answered {error}");
             if (rejected.Command.Query is not { } query)
-                ReportRejected(rejected.Command, error);
-            else if (ExtronSis.MeansNotSupported(error))
+            {
+                ReportRejected(rejected, error);
+                return;
+            }
+            Audit.RecordOutcome(rejected.TriggerId, AuditOutcomeKind.Rejected, Name, $"{rejected.Command.Name} answered {error}");
+            if (ExtronSis.MeansNotSupported(error))
                 ShowNotSupported(query, error);
             else
                 CountMissedReply(query, error);
         }
     }
 
-    private protected virtual void ReportRejected(ExtronSisCommand command, string error) =>
-        RaiseMomentaryIssue($"The switcher rejected {command.Name} with {error}", RejectedCommandIssueKey);
+    private protected virtual void ReportRejected(SentCommand<ExtronSisCommand> rejected, string error) =>
+        ReportRejected(rejected.TriggerId, "The switcher", rejected.Command.Name, error);
 
     private void ShowNotSupported(ExtronSisQuery query, string error)
     {

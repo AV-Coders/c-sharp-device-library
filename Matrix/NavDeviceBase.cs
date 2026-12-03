@@ -55,7 +55,6 @@ public class NavigatorTunnel : CommunicationClient
 public abstract class NavDeviceBase : AVoIPEndpoint
 {
     public PowerStateHandler? PowerStateHandlers;
-    public CommunicationStateHandler? CommunicationStateHandlers;
     protected readonly ThreadWorker PollWorker;
     protected readonly Navigator Navigator;
     protected readonly string EscapeHeader = "\x1b";
@@ -82,7 +81,6 @@ public abstract class NavDeviceBase : AVoIPEndpoint
     
     private readonly string _deviceId;
     private PowerState _powerState = PowerState.Unknown;
-    private CommunicationState _communicationState = CommunicationState.Unknown;
 
     public int DeviceNumber
     {
@@ -282,19 +280,6 @@ public abstract class NavDeviceBase : AVoIPEndpoint
                 return;
             _powerState = value;
             PowerStateHandlers?.Invoke(PowerState);
-        }
-    }
-
-    public CommunicationState CommunicationState
-    {
-        get => _communicationState;
-        protected set
-        {
-            if (value == _communicationState)
-                return;
-            
-            _communicationState = value;
-            CommunicationStateHandlers?.Invoke(CommunicationState);
         }
     }
 }

@@ -113,7 +113,7 @@ public class AutomateVX : DeviceBase
         {
             if (!response.IsSuccessStatusCode)
             {
-                CommunicationState = CommunicationState.Error;
+                ReportCommunicationError($"1Beyond answered HTTP {(int)response.StatusCode} {response.StatusCode}");
                 LogError("1Beyond gave an error status code {code} - {description}\n\n {body}",
                     response.StatusCode, response.StatusCode.ToString(), response.Content.ReadAsStringAsync().Result);
                 return;
@@ -211,7 +211,7 @@ public class AutomateVX : DeviceBase
 
     private void Handle1BeyondError(JsonElement root, string? path)
     {
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError($"1Beyond returned an error: {root.GetRawText()}");
         if(root.TryGetProperty("status", out JsonElement statusElement))
         {
             LogError("1Beyond returned a status of {status}", statusElement.GetString());

@@ -127,7 +127,6 @@ public class CecAudioSystemTest
         Assert.Equal(expectedVolume, _audioSystem.Volume);
         Assert.Equal(expectedMute, _audioSystem.MuteState);
         Assert.True(_audioSystem.IsLevelKnown);
-        Assert.Equal(CommunicationState.Okay, _audioSystem.CommunicationState);
     }
 
     [Fact]
@@ -153,13 +152,13 @@ public class CecAudioSystemTest
     public void HandleResponse_IgnoresFramesFromOtherDevices()
     {
         var mock = TestFactory.CreateSerialClient();
-        var audioSystem = Create(mock, "Test Sonos", NoPolling);
+        var audioSystem = Create(mock, "Test Sonos", PollSeconds);
 
         mock.Object.ResponseHandlers!.Invoke("\x40\x7A\x1C");
         mock.Object.ResponseHandlers!.Invoke("\x50\x7A\x1C");
 
         Assert.False(audioSystem.IsLevelKnown);
-        Assert.Equal(CommunicationState.NotAttempted, audioSystem.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, audioSystem.CommunicationState);
     }
 
     [Fact]
@@ -241,31 +240,27 @@ public class CecAudioSystemTest
     }
 
     [Fact]
-    public async Task PollAudioStatus_UnansweredPollsBecomeACommunicationError()
+    public async Task PollWorker_SilentPolls_SetNotRespondingAndForgetTheAudioSystem_UntilAReply()
     {
-        Receive("\x54\x7A\x1C");
-        Assert.Equal(CommunicationState.Okay, _audioSystem.CommunicationState);
+        var mock = TestFactory.CreateSerialClient();
+        var audioSystem = Create(mock, "Silent", PollSeconds);
+        mock.Object.ResponseHandlers!.Invoke("\x54\x7A\x1C");
+        Assert.Equal(CommunicationState.Okay, audioSystem.CommunicationState);
 
-        for (var i = 0; i < CecAudioSystem.MaxUnansweredPolls; i++)
-            _audioSystem.PollAudioStatus();
-        await FinishTheQueuedSends(_audioSystem);
-        Assert.Equal(CommunicationState.Okay, _audioSystem.CommunicationState);
+        await Wait.UntilAsync(_time, Step,
+            () => audioSystem.CommunicationState == CommunicationState.NotResponding && !audioSystem.IsLevelKnown,
+            "the silent polls never set NotResponding");
 
-        _audioSystem.PollAudioStatus();
-        await FinishTheQueuedSends(_audioSystem);
-        Assert.Equal(CommunicationState.Error, _audioSystem.CommunicationState);
-        Assert.Equal(PowerState.Unknown, _audioSystem.PowerState);
-        Assert.Equal(MuteState.Unknown, _audioSystem.MuteState);
-        Assert.False(_audioSystem.IsLevelKnown);
-        _mockClient.Verify(x => x.Send(GivePhysicalAddress), Times.Never);
+        Assert.Equal(PowerState.Unknown, audioSystem.PowerState);
+        Assert.Equal(MuteState.Unknown, audioSystem.MuteState);
+        var issue = Assert.Single(audioSystem.GetOngoingIssues(), i => i.Key == "communication");
+        Assert.Equal(IssueSeverity.Critical, issue.Severity);
 
-        Receive("\x54\x7A\x1C");
-        Assert.Equal(CommunicationState.Okay, _audioSystem.CommunicationState);
-        Assert.Equal(MuteState.Off, _audioSystem.MuteState);
+        mock.Object.ResponseHandlers!.Invoke("\x54\x7A\x1C");
 
-        _audioSystem.PollAudioStatus();
-        await FinishTheQueuedSends(_audioSystem);
-        _mockClient.Verify(x => x.Send(GivePhysicalAddress), Times.Once);
+        Assert.Equal(CommunicationState.Okay, audioSystem.CommunicationState);
+        Assert.Equal(MuteState.Off, audioSystem.MuteState);
+        Assert.DoesNotContain(audioSystem.GetOngoingIssues(), i => i.Key == "communication");
     }
 
     [Fact]
@@ -319,18 +314,29 @@ public class CecAudioSystemTest
     [Fact]
     public async Task ClientDisconnectedOnRequest_ReportsNotAttemptedAndResolvesTheCommunicationIssue()
     {
-        Receive("\x54\x7A\x1C");
-        for (var i = 0; i <= CecAudioSystem.MaxUnansweredPolls; i++)
-            _audioSystem.PollAudioStatus();
-        await FinishTheQueuedSends(_audioSystem);
-        Assert.Equal(CommunicationState.Error, _audioSystem.CommunicationState);
+        var mock = TestFactory.CreateSerialClient();
+        var audioSystem = Create(mock, "Silent", PollSeconds);
+        await Wait.UntilAsync(_time, Step, () => audioSystem.CommunicationState == CommunicationState.NotResponding,
+            "the silent polls never set NotResponding");
 
         typeof(CommunicationClient).GetProperty(nameof(CommunicationClient.DesiredConnectionState))!
-            .SetValue(_mockClient.Object, ConnectionState.Disconnected);
-        _mockClient.Object.ConnectionStateHandlers!.Invoke(ConnectionState.Disconnected);
+            .SetValue(mock.Object, ConnectionState.Disconnected);
+        mock.Object.ConnectionStateHandlers!.Invoke(ConnectionState.Disconnected);
 
-        Assert.Equal(CommunicationState.NotAttempted, _audioSystem.CommunicationState);
-        Assert.DoesNotContain(_audioSystem.GetOngoingIssues(), i => i.Key == "communication");
+        Assert.Equal(CommunicationState.NotAttempted, audioSystem.CommunicationState);
+        Assert.DoesNotContain(audioSystem.GetOngoingIssues(), i => i.Key == "communication");
+    }
+
+    [Fact]
+    public void WithoutPolling_TheAudioSystemShowsSendOnlyWhileConnected_EvenAfterAReply()
+    {
+        var mock = TestFactory.CreateSerialClient();
+        SetConnectionState(mock, ConnectionState.Connected);
+        var audioSystem = Create(mock, "Not polled", NoPolling);
+
+        mock.Object.ResponseHandlers!.Invoke("\x54\x7A\x1C");
+
+        Assert.Equal(CommunicationState.SendOnly, audioSystem.CommunicationState);
     }
 
     [Theory]
@@ -463,7 +469,6 @@ public class CecAudioSystemTest
         _mockClient.Verify(x => x.Send(VolumeUpPressed), Times.Exactly(8));
         _mockClient.Verify(x => x.Send(GiveAudioStatus), Times.Exactly(3));
         Assert.Equal(28, _audioSystem.Volume);
-        Assert.Equal(CommunicationState.Okay, _audioSystem.CommunicationState);
         Assert.Contains(_audioSystem.Events, e => e.Type == EventType.Error);
     }
 
@@ -544,14 +549,44 @@ public class CecAudioSystemTest
     }
 
     [Fact]
+    public void AudioSystem_IsADeviceBase()
+    {
+        Assert.IsAssignableFrom<DeviceBase>(_audioSystem);
+    }
+
+    [Fact]
+    public void Audio_IsASpeakerNamedAfterTheAudioSystem()
+    {
+        Assert.Equal((_audioSystem.Name, VolumeType.Speaker), (_audioSystem.Audio.Name, _audioSystem.Audio.Type));
+    }
+
+    [Fact]
+    public void Audio_AndTheAudioSystem_ReportTheSameState()
+    {
+        Receive("\x54\x7A\x9C");
+
+        Assert.Equal((28, MuteState.On), (_audioSystem.Audio.Volume, _audioSystem.Audio.MuteState));
+        Assert.Equal((28, MuteState.On), (_audioSystem.Volume, _audioSystem.MuteState));
+    }
+
+    [Fact]
+    public async Task AudioToggleAudioMute_ReachesTheAudioSystem()
+    {
+        _audioSystem.Audio.ToggleAudioMute();
+
+        await FinishTheQueuedSends(_audioSystem);
+        Assert.Equal(1, Sent(_mockClient, MutePressed));
+    }
+
+    [Fact]
     public async Task RestoreLevel_PutsBackTheSavedLevelAndMute()
     {
         Receive("\x54\x7A\x9C");
-        _audioSystem.SaveLevel();
+        _audioSystem.Audio.SaveLevel();
         var beam = new FakeBeam(_mockClient, 30);
         Receive("\x54\x7A\x1E");
 
-        _audioSystem.RestoreLevel();
+        _audioSystem.Audio.RestoreLevel();
         await Finish(_audioSystem.SetLevelAsync(28));
         await Wait.UntilAsync(_time, Step, () => Sent(_mockClient, MutePressed) == 1, "the mute key");
 

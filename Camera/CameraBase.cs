@@ -15,25 +15,25 @@ public abstract class CameraBase(string name, CommunicationClient client, Dictio
     public event Action<int>? OnPresetRecalled;
     public Dictionary<int, string> PresetNames { get; } = presetNames;
 
-    private bool _deviceSendsResponses = true;
-
-    /// <summary>
-    /// Whether the camera replies to commands. When false, drivers that expect replies stop polling
-    /// and assume state as each command is sent.
-    /// </summary>
-    public bool DeviceSendsResponses
+    public new bool DeviceSendsResponses
     {
-        get => _deviceSendsResponses;
+        get => base.DeviceSendsResponses;
         set
         {
-            if (value == _deviceSendsResponses)
+            if (value == base.DeviceSendsResponses)
                 return;
-            _deviceSendsResponses = value;
+            if (value && !ReadsReplies)
+            {
+                LogWarning("This driver never reads replies, so DeviceSendsResponses stays false");
+                return;
+            }
+            base.DeviceSendsResponses = value;
             OnDeviceSendsResponsesChanged();
         }
     }
 
-    /// <summary>Called after <see cref="DeviceSendsResponses"/> changes.</summary>
+    protected virtual bool ReadsReplies => true;
+
     protected virtual void OnDeviceSendsResponsesChanged() { }
 
     /// <summary>

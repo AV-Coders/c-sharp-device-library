@@ -15,7 +15,6 @@ public class BlustreamAmf41W : VideoMatrix
         tcpClient.ResponseHandlers += HandleResponse;
 
         PowerState = PowerState.Unknown;
-        CommunicationState = CommunicationState.NotAttempted;
     }
 
     private void HandleResponse(string response)
@@ -23,7 +22,7 @@ public class BlustreamAmf41W : VideoMatrix
         if (response.Contains(SuccessReply))
             CommunicationState = CommunicationState.Okay;
         else if (response.Contains(FailureReply))
-            CommunicationState = CommunicationState.Error;
+            ReportRejected(null, "The switcher", "a command", response.Trim());
     }
 
     private void SourceSelect(int source, int window = 0)
@@ -38,7 +37,7 @@ public class BlustreamAmf41W : VideoMatrix
         catch (Exception e)
         {
             LogException(e);
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"A send failed: {e.Message}");
         }
     }
 

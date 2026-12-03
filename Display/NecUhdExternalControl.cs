@@ -153,6 +153,7 @@ public class NecUhdExternalControl : Display
             return;
         }
 
+        PollSent();
         CountMissedReplies();
         //Power
         PrepareAndSendCommand(GetCommandHeaderWithoutSoh(MessageTypeCommand), [Stx, 0x30, 0x31, 0x44, 0x36, Etx], MessageTypeCommandReply, PowerStatusCode);
@@ -638,6 +639,7 @@ public class NecUhdExternalControl : Display
 
     private void ReportErrorResult(byte[] response)
     {
+        CommunicationState = CommunicationState.Okay;
         LogWarning("The display returned an error result: {Response}", Convert.ToHexString(response));
         AddEvent(EventType.Error, "The display returned an error result");
     }
@@ -669,7 +671,7 @@ public class NecUhdExternalControl : Display
         catch (Exception e)
         {
             LogException(e);
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"A send failed: {e.Message}");
         }
     }
 

@@ -842,7 +842,7 @@ public class QsysQrcTest
         await _dsp.PollNow();
 
         Assert.Equal(1, _client.Reconnects);
-        Assert.Equal(CommunicationState.Error, _dsp.CommunicationState);
+        Assert.Equal(CommunicationState.NotResponding, _dsp.CommunicationState);
         var issue = Assert.Single(_dsp.GetOngoingIssues(), issue => issue.Key == QsysQrc.UnansweredStatusIssueKey);
         Assert.Equal(IssueSeverity.Major, issue.Severity);
     }
@@ -906,7 +906,7 @@ public class QsysQrcTest
     }
 
     [Fact]
-    public void ARefusedLogon_StaysOneLoginIssueAndOneCommunicationIssue_AcrossReconnects_UntilALogonSucceeds()
+    public void ARefusedLogon_StaysOneLoginIssueAndNoCommunicationIssue_AcrossReconnects_UntilALogonSucceeds()
     {
         Receive(EngineStatus);
         Answer("Logon", "false");
@@ -917,7 +917,8 @@ public class QsysQrcTest
 
         Assert.Equal(2, Methods.Count(method => method == "Logon"));
         Assert.Equal(IssueStatus.Ongoing, Assert.Single(_dsp.GetIssues(), issue => issue.Key == QsysQrc.LoginIssueKey).Status);
-        Assert.Equal(IssueStatus.Ongoing, Assert.Single(_dsp.GetIssues(), issue => issue.Key == CommunicationIssueKey).Status);
+        Assert.DoesNotContain(_dsp.GetIssues(), issue => issue.Key == CommunicationIssueKey);
+        Assert.Equal(CommunicationState.Error, _dsp.CommunicationState);
 
         _client.SetConnectionState(ConnectionState.Disconnected);
         _client.SetConnectionState(ConnectionState.Connected);

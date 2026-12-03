@@ -20,7 +20,6 @@ public class ExtronSharelinkProTest : IDisposable
     private static readonly TimeSpan NotifyStep = TimeSpan.FromMilliseconds(250);
     private const string FirstUser = "SharL827494424*Ac-16*1663926294*22F76,airplay,casting*1*0*0*5000*10000*69*621123328*Ac-16\n";
     private const string SecondUser = "84234268*AC-NUCExtreme*1068064792*windows,extron,none*1*5000*0*5000*10000*46*623238272*AC-NUCExtreme\n";
-    private const int FailingInitialisationStateChanges = 2;
     private readonly FakeTimeProvider _time = new();
     private readonly Mock<SshClient> _mockClient = TestFactory.CreateSshClient();
     private readonly ExtronSharelinkPro _sharelink;
@@ -184,10 +183,15 @@ public class ExtronSharelinkProTest : IDisposable
     [Fact]
     public async Task HandleConnectionState_AfterAnInitialisationThrows_TheNextConnectStillInitialises()
     {
-        var stateChanges = 0;
-        _sharelink.CommunicationStateHandlers += _ =>
+        var sends = 0;
+        _mockClient.Setup(x => x.Send(It.IsAny<string>())).Callback(() =>
         {
-            if (Interlocked.Increment(ref stateChanges) <= FailingInitialisationStateChanges)
+            if (Interlocked.Increment(ref sends) == 1)
+                throw new IOException("The first send failed");
+        });
+        _sharelink.CommunicationStateHandlers += state =>
+        {
+            if (state == CommunicationState.Error)
                 throw new InvalidOperationException("disposed control");
         };
         SetConnection(_mockClient, ConnectionState.Connected);
@@ -197,6 +201,21 @@ public class ExtronSharelinkProTest : IDisposable
         await Wait.UntilAsync(_time, ConnectStep, () => SentCommands(_mockClient).Contains(UserStatus),
             "The second initialisation never finished");
         Assert.Equal([VerboseMode, ..Initialisation], SentCommands(_mockClient));
+    }
+
+    [Fact]
+    public async Task Poll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
+    {
+        SetConnection(_mockClient, ConnectionState.Connected);
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await (Task)typeof(ExtronSharelinkPro).GetMethod("Poll", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(_sharelink, [CancellationToken.None])!;
+        Assert.Equal(CommunicationState.NotResponding, _sharelink.CommunicationState);
+
+        _mockClient.Object.ResponseHandlers!.Invoke("SharQ1");
+
+        Assert.Equal(CommunicationState.Okay, _sharelink.CommunicationState);
     }
 
     public static TheoryData<Action<ExtronSharelinkPro, ExtronSharelinkUser>, string> UserCommands => new()

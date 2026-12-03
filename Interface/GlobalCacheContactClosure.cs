@@ -7,7 +7,6 @@ public class GlobalCacheContactClosure : DeviceBase
     public const ushort DefaultPort = 4998;
     public const int DefaultModule = 1;
     public const int Ip2ccRelayCount = 3;
-    public const string RejectedIssueKey = "rejected-command";
     public const string UnansweredIssueKey = "unanswered-command";
     public const string UnreadableReplyIssueKey = "unreadable-reply";
     public const int MaxUnterminatedLength = 1024;
@@ -105,9 +104,6 @@ public class GlobalCacheContactClosure : DeviceBase
                     _unansweredCheck.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
                     _received = string.Empty;
                 }
-                CommunicationState = CommunicationClient.DesiredConnectionState == ConnectionState.Disconnected
-                    ? CommunicationState.NotAttempted
-                    : CommunicationState.Unknown;
                 return;
             }
             lock (_sendLock)
@@ -208,9 +204,7 @@ public class GlobalCacheContactClosure : DeviceBase
             LogWarning("The Global Cache sent {Reply} with no command awaiting a reply", Escaped(line));
             return;
         }
-        using (Trigger.Resume(rejected.TriggerId))
-            RaiseMomentaryIssue($"The Global Cache rejected {rejected.Command} with {Escaped(line)}", RejectedIssueKey);
-        Audit.RecordOutcome(rejected.TriggerId, AuditOutcomeKind.Rejected, Name, $"{rejected.Command} answered {Escaped(line)}");
+        ReportRejected(rejected.TriggerId, "The Global Cache", rejected.Command, Escaped(line));
     }
 
     private void ScheduleUnansweredCheck()

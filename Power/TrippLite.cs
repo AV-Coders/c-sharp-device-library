@@ -157,7 +157,6 @@ public class TrippLitePdu : Pdu
         : base(name, client)
     {
         _client = client;
-        CommunicationState = CommunicationState.Unknown;
         _pollWorker = new ThreadWorker(Poll, pollInterval ?? DefaultPollInterval, false, timeProvider);
         _pollWorker.Restart();
     }
@@ -341,9 +340,12 @@ public class TrippLitePdu : Pdu
             }
             if (!PollSensors(token))
                 healthy = false;
-            CommunicationState = healthy ? CommunicationState.Okay : CommunicationState.Error;
             if (!healthy)
+            {
+                ReportCommunicationError("A status read in the poll failed");
                 return Task.CompletedTask;
+            }
+            CommunicationState = CommunicationState.Okay;
             PollAlarms();
             if (wasInitialised)
                 ReadIdentity();
@@ -446,7 +448,7 @@ public class TrippLitePdu : Pdu
     private void ReportDiscoveryFailure(string message)
     {
         RaiseMomentaryIssue(message, key: DiscoveryIssueKey, escalateAfter: 3);
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError(message);
     }
 
     private bool PollOutletStates(DiscoveredDevice device)

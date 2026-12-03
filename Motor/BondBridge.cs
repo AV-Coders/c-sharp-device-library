@@ -54,7 +54,7 @@ public class BondGroup : Motor
         {
             using (PushProperties(command))
                 LogException(e, $"{command} of Bond group {_deviceId} failed");
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"{command} of Bond group {_deviceId} failed: {e.Message}");
             return;
         }
 
@@ -65,7 +65,7 @@ public class BondGroup : Motor
         }
         using (PushProperties(command))
             LogWarning("{Command} of Bond group {GroupId} failed: {Failure}", command, _deviceId, result.Failure);
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError($"{command} of Bond group {_deviceId} failed: {result.Failure}");
     }
 }
 
@@ -117,7 +117,7 @@ public class BondDevice : Motor
         {
             using (PushProperties(command))
                 LogException(e, $"{command} of Bond device {_deviceId} failed");
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"{command} of Bond device {_deviceId} failed: {e.Message}");
             return;
         }
 
@@ -128,7 +128,7 @@ public class BondDevice : Motor
         }
         using (PushProperties(command))
             LogWarning("{Command} of Bond device {DeviceId} failed: {Failure}", command, _deviceId, result.Failure);
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError($"{command} of Bond device {_deviceId} failed: {result.Failure}");
     }
 }
 

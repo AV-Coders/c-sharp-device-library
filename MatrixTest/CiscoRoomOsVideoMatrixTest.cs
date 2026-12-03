@@ -100,7 +100,7 @@ public class CiscoRoomOsVideoMatrixTest
     public void Constructor_SendsNothingWhileTheClientIsNotConnected()
     {
         _mockClient.Verify(x => x.Send(It.IsAny<string>()), Times.Never);
-        Assert.Equal(CommunicationState.NotAttempted, _matrix.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _matrix.CommunicationState);
     }
 
     [Fact]
@@ -231,7 +231,7 @@ public class CiscoRoomOsVideoMatrixTest
 
         ClientConnection(ConnectionState.Disconnected);
 
-        Assert.Equal(CommunicationState.Error, _matrix.CommunicationState);
+        Assert.Equal(CommunicationState.NotConnected, _matrix.CommunicationState);
         Assert.Equal(PowerState.Unknown, _matrix.PowerState);
         Assert.Same(input, Input(1));
         Assert.Equal("Bench Camera", input.Name);
@@ -323,14 +323,14 @@ public class CiscoRoomOsVideoMatrixTest
         ClientConnection(ConnectionState.Error);
 
         Assert.Equal(ConnectionState.Unknown, Input(1).InputConnectionStatus);
-        Assert.Equal(CommunicationState.Error, _matrix.CommunicationState);
+        Assert.Equal(CommunicationState.NotConnected, _matrix.CommunicationState);
     }
 
     [Fact]
     public void Refresh_ReportsOkayOnlyOnceTheCodecReplies()
     {
         _matrix.Refresh();
-        Assert.Equal(CommunicationState.NotAttempted, _matrix.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _matrix.CommunicationState);
 
         Respond("*s Standby State: Off\n");
         Assert.Equal(CommunicationState.Okay, _matrix.CommunicationState);
@@ -519,8 +519,7 @@ public class CiscoRoomOsVideoMatrixTest
 
         Assert.Empty(_matrix.Inputs);
         Assert.Empty(_matrix.Outputs);
-        Assert.Equal([nameof(CommunicationState.NotAttempted), nameof(CommunicationState.Okay)],
-            _matrix.Events.Select(e => e.Info));
+        Assert.Equal([nameof(CommunicationState.Okay)], _matrix.Events.Select(e => e.Info));
         _mockClient.Verify(x => x.Send(It.IsAny<string>()), Times.Never);
     }
 

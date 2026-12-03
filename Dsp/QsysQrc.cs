@@ -267,8 +267,6 @@ public class QsysQrc : QsysDsp
                 _received.Clear();
             }
             ResetUnansweredStatus();
-            if (connectionState != ConnectionState.Connected)
-                ShowNotConnected();
         }
     }
 
@@ -611,10 +609,9 @@ public class QsysQrc : QsysDsp
             _logonId = null;
             _logonFailing = true;
         }
-        RaiseOngoingIssue(LoginIssueKey,
+        ReportCommunicationError(
             $"The Core did not answer the logon as {_username} within {ReplyTimeout.TotalSeconds} s, so the driver is reconnecting: {MaskedLogon(logon.Id)}",
-            IssueSeverity.Critical);
-        CommunicationState = CommunicationState.Error;
+            LoginIssueKey);
         CoreClient.Reconnect();
     }
 
@@ -640,8 +637,7 @@ public class QsysQrc : QsysDsp
             _loggingOnStopped = true;
             _logonFailing = true;
         }
-        RaiseOngoingIssue(LoginIssueKey, message, IssueSeverity.Critical);
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError(message, LoginIssueKey);
     }
 
     private void LoggedIn()

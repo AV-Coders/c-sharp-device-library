@@ -97,6 +97,20 @@ public class ExtronAnnotator401VideoMatrixTest : IDisposable
         _mockClient.Verify(client => client.Send(It.IsAny<string>()), Times.Never);
     }
 
+    [Fact]
+    public async Task Poll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
+    {
+        SetConnection(ConnectionState.Connected);
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await Poll();
+        Assert.Equal(CommunicationState.NotResponding, _matrix.CommunicationState);
+
+        Respond("In00 1\r\n");
+
+        Assert.Equal(CommunicationState.Okay, _matrix.CommunicationState);
+    }
+
     [Theory]
     [InlineData("In00 1", ConnectionState.Connected)]
     [InlineData("In00 0", ConnectionState.Disconnected)]

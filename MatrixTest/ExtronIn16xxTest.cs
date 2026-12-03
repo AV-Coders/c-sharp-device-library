@@ -144,11 +144,19 @@ public class ExtronIn16xxTest
     [Theory]
     [InlineData(1, "1!")]
     [InlineData(6, "6!")]
-    public void RouteAV_SendsTheCommandWhateverTheOutputAndReportsCommunicationIsOkay(int input, string expectedRouteCommand)
+    public void RouteAV_SendsTheCommandWhateverTheOutput_AndLeavesCommunicationUntilAReply(int input, string expectedRouteCommand)
     {
         _switcher.RouteAV(input, 3);
 
         _mockClient.Verify(x => x.Send(expectedRouteCommand), Times.Once);
+        Assert.Equal(CommunicationState.Unknown, _switcher.CommunicationState);
+    }
+
+    [Fact]
+    public void AnyReply_ReportsCommunicationOkay()
+    {
+        Respond("In03 All\r\n");
+
         Assert.Equal(CommunicationState.Okay, _switcher.CommunicationState);
     }
 
@@ -230,6 +238,20 @@ public class ExtronIn16xxTest
         Respond(response);
 
         Assert.Empty(_switcher.GetInputs());
+    }
+
+    [Fact]
+    public async Task Poll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
+    {
+        await Connect();
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await Poll();
+        Assert.Equal(CommunicationState.NotResponding, _switcher.CommunicationState);
+
+        Respond("In03 All\r\n");
+
+        Assert.Equal(CommunicationState.Okay, _switcher.CommunicationState);
     }
 
     [Fact]
@@ -748,12 +770,16 @@ public class ExtronIn16xxTest
     [Fact]
     public async Task SetVideoMute_KeepsSendingAfterAnEarlierSequenceFails()
     {
-        using var release = new ManualResetEventSlim(true);
-        var sent = RecordSends("", release);
-        var changes = 0;
-        _switcher.CommunicationStateHandlers += _ =>
+        var sent = new ConcurrentQueue<string>();
+        _mockClient.Setup(x => x.Send(It.IsAny<string>())).Callback<string>(command =>
         {
-            if (Interlocked.Increment(ref changes) <= 2)
+            sent.Enqueue(command);
+            if (sent.Count == 1)
+                throw new IOException("The first send failed");
+        });
+        _switcher.CommunicationStateHandlers += state =>
+        {
+            if (state == CommunicationState.Error)
                 throw new InvalidOperationException("A subscriber failed");
         };
 

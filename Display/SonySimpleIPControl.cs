@@ -164,6 +164,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
                 LogDebug("Not polling");
                 return Task.CompletedTask;
             }
+            PollSent();
             QueryStatus();
         }
         return Task.CompletedTask;
@@ -278,7 +279,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
         }
         catch (Exception e)
         {
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"A send failed: {e.Message}");
             LogException(e);
         }
     }
@@ -329,6 +330,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
             return;
         }
 
+        CommunicationState = CommunicationState.Okay;
         char type = frame[2];
         string command = frame.Substring(3, 4);
         string value = frame.Substring(7, 16);
@@ -337,7 +339,6 @@ public class SonySimpleIpControl : Display, ISetTopBox
         {
             case 'N':
                 ApplyState(command, value);
-                CommunicationState = CommunicationState.Okay;
                 break;
             case 'A':
                 HandleAnswer(command, value);
@@ -362,7 +363,6 @@ public class SonySimpleIpControl : Display, ISetTopBox
                     MarkUnsupported(command);
                 else
                     RejectControl(command, "is not supported by this TV");
-                CommunicationState = CommunicationState.Okay;
                 return;
             }
 
@@ -374,7 +374,6 @@ public class SonySimpleIpControl : Display, ISetTopBox
                     LogDebug("Ignoring an unattributable not-applicable answer for {Command}", command);
                 else
                     HandleNotApplicableEnquiry(command);
-                CommunicationState = CommunicationState.Okay;
                 return;
             }
 
@@ -383,7 +382,6 @@ public class SonySimpleIpControl : Display, ISetTopBox
                 if (requestType == 'C')
                 {
                     ResolveIssue($"{RejectedIssuePrefix}{command}");
-                    CommunicationState = CommunicationState.Okay;
                     return;
                 }
                 if (requestType == null)
@@ -394,7 +392,6 @@ public class SonySimpleIpControl : Display, ISetTopBox
             }
 
             ApplyState(command, value);
-            CommunicationState = CommunicationState.Okay;
         }
     }
 

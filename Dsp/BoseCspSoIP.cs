@@ -126,7 +126,6 @@ public class BoseCspSoIP : Dsp
             }
             lock (_awaitingReplyLock)
                 _awaitingReply.Clear();
-            ShowNotConnected();
         }
     }
 
@@ -284,6 +283,11 @@ public class BoseCspSoIP : Dsp
         if (CommunicationClient.ConnectionState != ConnectionState.Connected)
             return;
 
+        int controls;
+        lock (_controlsLock)
+            controls = _gains.Count + _mutes.Count + _selects.Count;
+        if (controls > 0)
+            PollSent();
         foreach (string key in ControlNames(_gains))
         {
             await Task.Delay(QueryGap, TimeProvider, token);

@@ -229,7 +229,7 @@ public class SamsungMDCTest
         _samsungMdc.HandleResponse([0xAA, 0xFF, 0x01, 0x03, (byte)'A', 0x11, 0x01, 0x56]);
 
         Assert.Equal(PowerState.Unknown, _samsungMdc.PowerState);
-        Assert.Equal(CommunicationState.NotAttempted, _samsungMdc.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _samsungMdc.CommunicationState);
     }
 
     [Fact]
@@ -278,7 +278,23 @@ public class SamsungMDCTest
             .Invoke(_samsungMdc, [CancellationToken.None])!;
 
         _mockClient.Verify(x => x.Send(new byte[] { 0xAA, 0x11, 0x00, 0x00, 0x11 }), Times.Once);
-        Assert.Equal(CommunicationState.NotAttempted, _samsungMdc.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _samsungMdc.CommunicationState);
+    }
+
+    [Fact]
+    public async Task Poll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
+    {
+        typeof(CommunicationClient).GetField("_connectionState", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(_mockClient.Object, ConnectionState.Connected);
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await (Task)typeof(SamsungMdc).GetMethod("DoPoll", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(_samsungMdc, [CancellationToken.None])!;
+        Assert.Equal(CommunicationState.NotResponding, _samsungMdc.CommunicationState);
+
+        _samsungMdc.HandleResponse([0xAA, 0xFF, 0x00, 0x03, (byte)'A', 0x11, 0x01, 0x55]);
+
+        Assert.Equal(CommunicationState.Okay, _samsungMdc.CommunicationState);
     }
 
     [Fact]

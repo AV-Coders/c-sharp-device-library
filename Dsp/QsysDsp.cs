@@ -83,7 +83,11 @@ public abstract class QsysDsp : Dsp
                 $"The {controlType} control name \"{controlName}\" is blank, so it is not sent to the Core (blank control {order})");
     }
 
-    private protected void RequestStatus() => _statusRequests.Request();
+    private protected void RequestStatus()
+    {
+        PollSent();
+        _statusRequests.Request();
+    }
 
     private void ReportUnansweredStatus() =>
         RaiseMomentaryIssue(UnansweredStatusMessage + UnansweredStatusDetail(), UnansweredStatusIssueKey, IssueSeverity.Minor, EscalateAfterRepeats);
@@ -93,8 +97,7 @@ public abstract class QsysDsp : Dsp
         using (PushProperties("ReconnectAfterUnansweredStatus"))
         {
             LogWarning("The Core has not answered {Count} status requests, reconnecting", MaxUnansweredStatusRequests);
-            CommunicationState = CommunicationState.Error;
-            CoreClient.Reconnect();
+            ReconnectAfterSilence(CoreClient);
         }
     }
 

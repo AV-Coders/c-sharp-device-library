@@ -1,4 +1,5 @@
-﻿using AVCoders.Core;
+﻿using System.Reflection;
+using AVCoders.Core;
 using AVCoders.Core.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -516,6 +517,21 @@ public class NavigatorTest
         Assert.Equal(3, CountSent(EncoderInventoryQuery));
         Assert.Equal(1, CountSent($"{EscapeHeader}Ties*A*RPRT\r"));
         Assert.True(_time.GetUtcNow() - _time.Start >= TimeSpan.FromSeconds(60));
+    }
+
+    [Fact]
+    public async Task PollInventory_ThreeSilentPolls_SetNotResponding_AndAnInventoryReplySetsOkay()
+    {
+        SetConnection(ConnectionState.Connected);
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await (Task)typeof(Navigator).GetMethod("PollInventory", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(_navigator, [CancellationToken.None])!;
+        Assert.Equal(CommunicationState.NotResponding, _navigator.CommunicationState);
+
+        Receive(NavigatorCaptures.Court82EncoderInventory);
+
+        Assert.Equal(CommunicationState.Okay, _navigator.CommunicationState);
     }
 
     private async Task AnsweringCodecOne()

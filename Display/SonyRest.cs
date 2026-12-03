@@ -30,6 +30,7 @@ public class SonyRest : Display
     {
         _restComms = communicationClient;
         _restComms.AddDefaultHeader("X-Auth-PSK", preSharedKey);
+        DeviceSendsResponses = false;
     }
 
     protected override void HandleConnectionState(ConnectionState connectionState)

@@ -30,6 +30,19 @@ public class LumensCl510Test
     }
 
     [Fact]
+    public void DeviceSendsResponses_SetToTrueWhileConnected_LeavesTheStateAlone()
+    {
+        typeof(CommunicationClient).GetProperty(nameof(CommunicationClient.ConnectionState))!.SetValue(_mockClient.Object, ConnectionState.Connected);
+        var changes = new List<CommunicationState>();
+        _camera.CommunicationStateHandlers += changes.Add;
+
+        _camera.DeviceSendsResponses = true;
+
+        Assert.Equal(CommunicationState.SendOnly, _camera.CommunicationState);
+        Assert.Empty(changes);
+    }
+
+    [Fact]
     public void PowerOn_SendsTheCommand()
     {
         _camera.PowerOn();

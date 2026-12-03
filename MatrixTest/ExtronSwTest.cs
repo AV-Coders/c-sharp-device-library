@@ -76,6 +76,20 @@ public class ExtronSwTest : IDisposable
     }
 
     [Fact]
+    public async Task Poll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
+    {
+        SetConnection(ConnectionState.Connected);
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await Poll();
+        Assert.Equal(CommunicationState.NotResponding, _switcher.CommunicationState);
+
+        Respond("Sig1 0 1 0*1\r\n");
+
+        Assert.Equal(CommunicationState.Okay, _switcher.CommunicationState);
+    }
+
+    [Fact]
     public async Task Heartbeat_RefreshesStatusOnlyWhileConnected()
     {
         await Poll();

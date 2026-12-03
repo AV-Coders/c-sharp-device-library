@@ -12,7 +12,10 @@ public enum CommunicationState
     Unknown,
     NotAttempted,
     Okay,
-    Error
+    Error,
+    NotConnected,
+    NotResponding,
+    SendOnly
 }
 public enum ConnectionState
 {

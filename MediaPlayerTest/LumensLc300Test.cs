@@ -1,4 +1,5 @@
-﻿using AVCoders.CommunicationClients;
+﻿using System.Reflection;
+using AVCoders.CommunicationClients;
 using AVCoders.Core;
 using AVCoders.Core.Tests;
 
@@ -181,18 +182,38 @@ public class LumensLc300Test
     }
 
     [Fact]
-    public void ResponseHandler_GivenANak_ReportsAnError()
+    public async Task Poll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
     {
-        _mockClient.Object.ResponseByteHandlers!.Invoke(new byte[] { 0x55, 0xf0, 0x04, 0x01, 0x15, 0x53, 0x54, 0x0d });
+        typeof(CommunicationClient).GetProperty(nameof(CommunicationClient.ConnectionState))!
+            .SetValue(_mockClient.Object, ConnectionState.Connected);
 
-        Assert.Equal(CommunicationState.Error, _recorder.CommunicationState);
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await (Task)typeof(LumensLc300).GetMethod("Poll", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(_recorder, [CancellationToken.None])!;
+        Assert.Equal(CommunicationState.NotResponding, _recorder.CommunicationState);
+
+        _mockClient.Object.ResponseByteHandlers!.Invoke(new byte[] { 0x23, 0x53, 0x54, 0x32, 0x0d });
+
+        Assert.Equal(CommunicationState.Okay, _recorder.CommunicationState);
     }
 
     [Fact]
-    public void ResponseHandler_GivenABareNak_ReportsAnError()
+    public void ResponseHandler_GivenANak_StaysOkayAndRaisesAMomentaryRejection()
+    {
+        _mockClient.Object.ResponseByteHandlers!.Invoke(new byte[] { 0x55, 0xf0, 0x04, 0x01, 0x15, 0x53, 0x54, 0x0d });
+
+        Assert.Equal(CommunicationState.Okay, _recorder.CommunicationState);
+        var issue = Assert.Single(_recorder.GetIssues());
+        Assert.Equal((DeviceBase.RejectedCommandIssueKey, IssueStatus.Momentary, "The recorder rejected a command with 55-F0-04-01-15-53-54-0D"),
+            (issue.Key, issue.Status, issue.Message));
+    }
+
+    [Fact]
+    public void ResponseHandler_GivenABareNak_StaysOkayAndRaisesAMomentaryRejection()
     {
         _mockClient.Object.ResponseByteHandlers!.Invoke(new byte[] { 0x15, 0x0d });
 
-        Assert.Equal(CommunicationState.Error, _recorder.CommunicationState);
+        Assert.Equal(CommunicationState.Okay, _recorder.CommunicationState);
+        Assert.Equal(IssueStatus.Momentary, Assert.Single(_recorder.GetIssues(), issue => issue.Key == DeviceBase.RejectedCommandIssueKey).Status);
     }
 }

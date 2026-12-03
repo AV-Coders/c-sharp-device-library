@@ -91,6 +91,7 @@ public class ExtronAnnotator401 : AnnotatorBase
 
     private void HandleResponse(string response)
     {
+        CommunicationState = CommunicationState.Okay;
         if (response.StartsWith("Ims1*"))
         {
             OnFileSaved?.Invoke(response.Substring(5).TrimEnd());
@@ -158,6 +159,7 @@ public class ExtronAnnotator401 : AnnotatorBase
             if (CommunicationClient.ConnectionState != ConnectionState.Connected)
                 return Task.CompletedTask;
 
+            PollSent();
             WrapAndSendCommand("0TC");
         }
         return Task.CompletedTask;
@@ -200,12 +202,11 @@ public class ExtronAnnotator401 : AnnotatorBase
         try
         {
             CommunicationClient.Send(command);
-            CommunicationState = CommunicationState.Okay;
         }
         catch (Exception e)
         {
             LogException(e);
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"A send failed: {e.Message}");
         }
     }
     

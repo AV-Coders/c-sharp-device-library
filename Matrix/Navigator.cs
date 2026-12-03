@@ -103,6 +103,7 @@ public class Navigator : VideoMatrix
             return Task.CompletedTask;
         using (PushProperties())
             CountUnansweredForwards();
+        PollSent();
         SendInventoryQueries();
         return Task.CompletedTask;
     }
@@ -168,6 +169,7 @@ public class Navigator : VideoMatrix
 
     private void HandleErrorCode(string error)
     {
+        CommunicationState = CommunicationState.Okay;
         var offline = OfflineEndpoints();
         if (error == ExtronSis.InvalidParameter && _forwarded.TakeError(command => offline.ContainsKey(command.DeviceId)) is { } missed)
         {

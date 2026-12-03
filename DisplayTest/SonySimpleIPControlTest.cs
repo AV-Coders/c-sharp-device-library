@@ -39,7 +39,7 @@ public class SonySimpleIPControlTest
     public void SendCommand_DoesNotReportOkayUntilTheTvAnswers()
     {
         _sonyTv.PowerOn();
-        Assert.Equal(CommunicationState.NotAttempted, _sonyTv.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _sonyTv.CommunicationState);
 
         _mockClient.Object.ResponseHandlers?.Invoke("*SAPOWR0000000000000000\n");
         Assert.Equal(CommunicationState.Okay, _sonyTv.CommunicationState);
@@ -996,6 +996,22 @@ public class SonySimpleIPControlTest
         await tv.Poll();
 
         Assert.Empty(client.Sent);
+    }
+
+    [Fact]
+    public async Task DoPoll_ThreeSilentPolls_SetNotResponding_AndAnUntrackedAmbiguousAckSetsOkay()
+    {
+        var client = new TestTcpClient();
+        var tv = new TestableSony(client);
+        client.SetConnectionState(ConnectionState.Connected);
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await tv.Poll();
+        Assert.Equal(CommunicationState.NotResponding, tv.CommunicationState);
+
+        client.Feed("*SAVOLU0000000000000000\n");
+
+        Assert.Equal(CommunicationState.Okay, tv.CommunicationState);
     }
 
     [Fact]

@@ -852,7 +852,7 @@ public class CasambiNetworkTest : CasambiTestBase
     }
 
     [Fact]
-    public void Disconnected_SetsTheNetworkAndItsLightsToUnknown()
+    public void Disconnected_SetsTheNetworkToNotConnectedAndItsLightsToUnknown()
     {
         var light = new CasambiLight("Luminaire", _network, 45);
         OpenTheWire();
@@ -860,14 +860,30 @@ public class CasambiNetworkTest : CasambiTestBase
 
         SetConnection(ConnectionState.Disconnected);
 
-        Assert.Equal(CommunicationState.Unknown, _network.CommunicationState);
+        Assert.Equal(CommunicationState.NotConnected, _network.CommunicationState);
         Assert.Equal(CommunicationState.Unknown, light.CommunicationState);
     }
 
     [Fact]
-    public void FromConstruction_TheNetworkIsUnknown_AndALoginWithNoReplyRaisesTheLoginIssue()
+    public void Reconnected_AfterTheGatewayIssue_SetsTheNetworkToUnknown()
     {
+        Reply(SessionPath, HttpStatusCode.OK, NetworkSessionAsDocumented);
+        SetConnection(ConnectionState.Connected);
+        Receive(OpenWireSucceedInvented);
+        Time.Advance(TimeSpan.FromSeconds(30));
+        SetConnection(ConnectionState.Disconnected);
+
+        SetConnection(ConnectionState.Connected);
+        Receive(OpenWireSucceedInvented);
+
+        Assert.NotNull(Ongoing("gateway"));
         Assert.Equal(CommunicationState.Unknown, _network.CommunicationState);
+    }
+
+    [Fact]
+    public void FromConstruction_TheNetworkIsNotConnected_AndALoginWithNoReplyRaisesTheLoginIssue()
+    {
+        Assert.Equal(CommunicationState.NotConnected, _network.CommunicationState);
         Assert.Empty(_network.GetOngoingIssues());
 
         Time.Advance(TimeSpan.FromSeconds(30));
@@ -913,6 +929,19 @@ public class CasambiNetworkTest : CasambiTestBase
         Socket.Verify(x => x.Reconnect(), Times.Never);
         Assert.Equal(CommunicationState.NotAttempted, _network.CommunicationState);
         Assert.Equal(1, Opens());
+    }
+
+    [Fact]
+    public void SocketDisconnectedBySomeoneElse_WhileTheWireIssueIsRaised_IsNotAttempted()
+    {
+        Reply(SessionPath, HttpStatusCode.OK, NetworkSessionAsDocumented);
+        SetConnection(ConnectionState.Connected);
+        Receive(TooManyWiresInvented);
+
+        Socket.Object.Disconnect();
+
+        Assert.NotNull(Ongoing("wire"));
+        Assert.Equal(CommunicationState.NotAttempted, _network.CommunicationState);
     }
 
     [Fact]

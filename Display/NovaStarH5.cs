@@ -28,6 +28,7 @@ public class NovaStarH5 : Display
         _powerOnPreset = powerOnPreset;
         _powerOffPreset = powerOffPreset;
         _basePayload = new NovastarH5BasePayload("", deviceId, 0, null, null);
+        DeviceSendsResponses = false;
     }
 
     public void RecallPreset(int preset) => _screens.ForEach(x => RecallPreset(preset, x));

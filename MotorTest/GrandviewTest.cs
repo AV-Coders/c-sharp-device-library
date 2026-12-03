@@ -103,10 +103,10 @@ public class GrandviewTest
     }
 
     [Fact]
-    public void ClientError_SetsTheCommunicationStateToError()
+    public void ClientError_ReportsNotConnected()
     {
         _mockClient.Object.ConnectionStateHandlers?.Invoke(ConnectionState.Error);
 
-        Assert.Equal(CommunicationState.Error, _screen.CommunicationState);
+        Assert.Equal(CommunicationState.NotConnected, _screen.CommunicationState);
     }
 }

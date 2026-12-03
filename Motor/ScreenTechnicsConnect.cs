@@ -24,6 +24,7 @@ public class ScreenTechnicsConnect : Motor
         _client = client;
         _moduleId = moduleId;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        DeviceSendsResponses = false;
         _client.Disconnect();
         _client.ConnectionStateHandlers += ConnectionStateHandlers;
     }
@@ -45,7 +46,6 @@ public class ScreenTechnicsConnect : Motor
             {
                 await Task.Delay(ConnectedSettleTime, _timeProvider); // You need a slight pause because the device doesn't accept commands when the event is triggered.
                 _client.Send(queued.Message);
-                CommunicationState = CommunicationState.Okay;
             }
             catch (Exception e)
             {
@@ -62,7 +62,6 @@ public class ScreenTechnicsConnect : Motor
         if(_client.ConnectionState == ConnectionState.Connected)
         {
             _client.Send(message);
-            CommunicationState = CommunicationState.Okay;
         }
         else
         {

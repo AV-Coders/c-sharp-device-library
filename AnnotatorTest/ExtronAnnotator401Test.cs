@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Reflection;
 using AVCoders.Core;
 using AVCoders.Core.Tests;
 using Microsoft.Extensions.Logging;
@@ -354,6 +355,21 @@ public class ExtronAnnotator401Test
         Assert.Equal(DrawingTool.VectorLine, _annotator.CurrentTool);
     }
 
+    [Fact]
+    public async Task Poll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
+    {
+        SetConnection(_mockClient, ConnectionState.Connected);
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await (Task)typeof(ExtronAnnotator401).GetMethod("Poll", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(_annotator, [CancellationToken.None])!;
+        Assert.Equal(CommunicationState.NotResponding, _annotator.CommunicationState);
+
+        _mockClient.Object.ResponseHandlers!.Invoke("Draw04");
+
+        Assert.Equal(CommunicationState.Okay, _annotator.CommunicationState);
+    }
+
     [Theory]
     [InlineData("In00 1")]
     [InlineData("In00 0")]
@@ -432,19 +448,28 @@ public class ExtronAnnotator401LogTest
 
     private List<string> SentCommands() => ExtronAnnotator401Test.SentCommands(_mockClient);
 
+    private void FailTheFirstSendAndThrowOnTheError()
+    {
+        var sends = 0;
+        _mockClient.Setup(x => x.Send(It.IsAny<string>())).Callback(() =>
+        {
+            if (Interlocked.Increment(ref sends) == 1)
+                throw new IOException("The first send failed");
+        });
+        _annotator.CommunicationStateHandlers += state =>
+        {
+            if (state == CommunicationState.Error)
+                throw new InvalidOperationException("disposed control");
+        };
+    }
+
     [Fact]
     public async Task HandleConnectionState_AfterAnInitialisationThrows_TheNextConnectStillInitialises()
     {
-        var throwing = true;
-        _annotator.CommunicationStateHandlers += _ =>
-        {
-            if (throwing)
-                throw new InvalidOperationException("disposed control");
-        };
+        FailTheFirstSendAndThrowOnTheError();
         ExtronAnnotator401Test.SetConnection(_mockClient, ConnectionState.Connected);
         await Wait.UntilAsync(() => _logs.Logs.Any(log => log.Message.Contains("Initialising the annotator failed")),
             "The first initialisation never failed");
-        throwing = false;
 
         ExtronAnnotator401Test.SetConnection(_mockClient, ConnectionState.Disconnected);
         ExtronAnnotator401Test.SetConnection(_mockClient, ConnectionState.Connected);
@@ -458,16 +483,10 @@ public class ExtronAnnotator401LogTest
     [Fact]
     public async Task PowerOn_AfterItsSendsFail_LogsTheFailureAndTheNextCommandStillGoesOut()
     {
-        var throwing = true;
-        _annotator.CommunicationStateHandlers += _ =>
-        {
-            if (throwing)
-                throw new InvalidOperationException("disposed control");
-        };
+        FailTheFirstSendAndThrowOnTheError();
         _annotator.PowerOn();
         await Wait.UntilAsync(() => _logs.Logs.Any(log => log.Message.Contains("Sending to the annotator failed")),
             "The power on never failed");
-        throwing = false;
 
         _annotator.PowerOff();
 

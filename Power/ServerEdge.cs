@@ -47,7 +47,6 @@ public class ServerEdgePdu: Pdu, IDisposable
         string credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes($"{username}:{password}"));
         _restClient.AddDefaultHeader("Authorization", $"Basic {credentials}");
         _restClient.HttpResponseHandlers += HandleResponse;
-        _restClient.ConnectionStateHandlers += HandleConnectionState;
         
         _getNamesUri = new Uri("/Getname.xml", UriKind.Relative);
         _statusUri = new Uri("/status.xml", UriKind.Relative);
@@ -62,13 +61,6 @@ public class ServerEdgePdu: Pdu, IDisposable
         _pollWorker = new ThreadWorker(Poll, TimeSpan.FromSeconds(6));
         _pollWorker.Restart();
 
-    }
-
-    private void HandleConnectionState(ConnectionState connectionState)
-    {
-        if (connectionState != ConnectionState.Error)
-            return;
-        CommunicationState = CommunicationState.Error;
     }
 
     private void HandleResponse(HttpResponseMessage response)
@@ -128,7 +120,7 @@ public class ServerEdgePdu: Pdu, IDisposable
     private void ReportUnusableResponse(string reason, string body)
     {
         AddEvent(EventType.Error, $"The response could not be used, {reason}: {body}");
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError($"Unusable response, {reason}");
     }
 
     private void ProcessOutletNames(string namePayload)
@@ -150,7 +142,11 @@ public class ServerEdgePdu: Pdu, IDisposable
         return position * 3 + group;
     }
 
-    private Task Poll(CancellationToken token) => Enqueue(() => _restClient.Get(_statusUri)).WaitAsync(token);
+    private Task Poll(CancellationToken token)
+    {
+        PollSent();
+        return Enqueue(() => _restClient.Get(_statusUri)).WaitAsync(token);
+    }
 
     public void TurnOnOutlet(ServerEdgeOutlet outlet) => _ = Enqueue(async () =>
     {
@@ -246,8 +242,7 @@ public class ServerEdgePdu: Pdu, IDisposable
             return;
         _disposed = true;
         _restClient.HttpResponseHandlers -= HandleResponse;
-        _restClient.ConnectionStateHandlers -= HandleConnectionState;
-        _restClient.ConnectionStateHandlers -= HandleRequestedDisconnect;
+        _restClient.ConnectionStateHandlers -= FollowConnectionState;
         Task.Run(_pollWorker.Stop).GetAwaiter().GetResult();
         LogBaseRegistry.Deregister(_pollWorker);
         foreach (var outlet in Outlets)

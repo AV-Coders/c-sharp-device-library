@@ -57,6 +57,7 @@ public class SonySerialControl : Display
         : base(InputDictionary.Keys.ToList(), name, defaultInput, client, CommandStringFormat.Hex)
     {
         _client = client;
+        DeviceSendsResponses = false;
     }
 
     protected override void HandleConnectionState(ConnectionState connectionState) { }

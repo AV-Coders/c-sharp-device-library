@@ -53,9 +53,16 @@ Commands are fire-and-forget: the hub returns as soon as the work is queued, and
   "powerState": 1,
   "desiredPowerState": 1,
   "isActiveSource": true,
-  "communicationState": 1
+  "communicationState": 2
 }
 ```
+
+| Field | Integers |
+| --- | --- |
+| `powerState`, `desiredPowerState` | 0 Unknown, 1 On, 2 Off, 3 Warming, 4 Cooling, 5 Rebooting |
+| `communicationState` | 0 Unknown, 1 NotAttempted, 2 Okay, 3 Error, 4 NotConnected, 5 NotResponding, 6 SendOnly |
+
+New values are added at the end, so these integers don't change. The `CommunicationState` values are described in the repository's `MIGRATION.md`.
 
 `sourceId` is the `SourceId` of the matching entry in the source hub, so a panel can show a remote on that source's tile.
 

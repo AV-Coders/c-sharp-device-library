@@ -159,13 +159,13 @@ public class ScreenTechnicsConnectTest
     }
 
     [Fact]
-    public async Task QueuedCommand_SentOnConnection_SetsTheCommunicationStateToOkay()
+    public async Task QueuedCommand_SentOnConnection_ShowsSendOnly()
     {
         _motor.Raise();
 
         await Connect();
 
-        Assert.Equal(CommunicationState.Okay, _motor.CommunicationState);
+        Assert.Equal(CommunicationState.SendOnly, _motor.CommunicationState);
     }
 
     [Fact]

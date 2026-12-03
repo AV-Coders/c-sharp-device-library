@@ -4,11 +4,11 @@ namespace AVCoders.Display;
 
 public delegate void InputHandler(Input input);
 
-public abstract class Display : DeviceBase
+public abstract class Display : DeviceBase, IVolumeCommands
 {
     public IReadOnlyList<Input> SupportedInputs { get; private set; }
     public readonly CommandStringFormat CommandStringFormat;
-    private readonly DisplayAudio _audio;
+    private readonly ForwardingVolumeControl _audio;
     private Input _input = Input.Unknown;
     private Input _desiredInput = Input.Unknown;
     private MuteState _videoMute = MuteState.Unknown;
@@ -42,18 +42,17 @@ public abstract class Display : DeviceBase
     private protected Display(List<Input> supportedInputs, string name, Input? defaultInput, CommunicationClient communicationClient, CommandStringFormat commandStringFormat, int pollTime, TimeProvider? timeProvider)
         : base(name, communicationClient)
     {
-        _audio = new DisplayAudio(this);
+        _audio = new ForwardingVolumeControl(name, VolumeType.Speaker, this);
         _audio.VolumeLevelHandlers += x => AddEvent(EventType.Volume, x.ToString());
         _audio.MuteStateHandlers += x => AddEvent(EventType.Volume, $"Mute: {x.ToString()}");
         SupportedInputs = supportedInputs;
         DefaultInput = defaultInput;
         CommandStringFormat = commandStringFormat;
         TimeProvider = timeProvider ?? TimeProvider.System;
-        CommunicationClient.ConnectionStateHandlers -= HandleRequestedDisconnect;
+        CommunicationClient.ConnectionStateHandlers -= FollowConnectionState;
         CommunicationClient.ConnectionStateHandlers += x => AddEvent(EventType.Connection, x.ToString());
         CommunicationClient.ConnectionStateHandlers += HandleConnectionState;
-        CommunicationClient.ConnectionStateHandlers += HandleRequestedDisconnect;
-        CommunicationState = CommunicationState.NotAttempted;
+        CommunicationClient.ConnectionStateHandlers += FollowConnectionState;
         PollWorker = new ThreadWorker(Poll, TimeSpan.FromSeconds(pollTime), false, TimeProvider);
         _pollStartTimer = TimeProvider.CreateTimer(_ => RestartPolling(), null, PollStartDelay, Timeout.InfiniteTimeSpan);
     }

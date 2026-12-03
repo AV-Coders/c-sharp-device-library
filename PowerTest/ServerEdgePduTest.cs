@@ -95,6 +95,19 @@ public class ServerEdgePduTest : ServerEdgePduFixture, IDisposable
     }
 
     [Fact]
+    public async Task Poll_ThreeSilentPolls_SetNotResponding_AndAStatusPageSetsOkay()
+    {
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await (Task)typeof(ServerEdgePdu).GetMethod("Poll", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(_serverEdgePdu, [CancellationToken.None])!;
+        Assert.Equal(CommunicationState.NotResponding, _serverEdgePdu.CommunicationState);
+
+        Respond(StatusBody);
+
+        Assert.Equal(CommunicationState.Okay, _serverEdgePdu.CommunicationState);
+    }
+
+    [Fact]
     public void HandleResponse_WithAnUnparsablePage_SetsErrorAndAddsOneEvent()
     {
         Respond("<html><body>Wrong password");
@@ -127,11 +140,11 @@ public class ServerEdgePduTest : ServerEdgePduFixture, IDisposable
     }
 
     [Fact]
-    public void ConnectionError_SetsTheCommunicationStateToError()
+    public void ConnectionError_ReportsNotConnected()
     {
         SetConnection(ConnectionState.Error);
 
-        Assert.Equal(CommunicationState.Error, _serverEdgePdu.CommunicationState);
+        Assert.Equal(CommunicationState.NotConnected, _serverEdgePdu.CommunicationState);
     }
 
     [Fact]
@@ -282,7 +295,7 @@ public class ServerEdgePduLogTest : ServerEdgePduFixture, IDisposable
         await RequestsSent(_serverEdgePdu);
 
         Assert.Equal(new[] { StatusPath, "/offon.cgi?led=01000000" }, Requests.ToArray());
-        Assert.Equal(CommunicationState.Error, _serverEdgePdu.CommunicationState);
+        Assert.Equal(CommunicationState.NotConnected, _serverEdgePdu.CommunicationState);
         Assert.Equal(PowerState.Off, _serverEdgePdu.Outlets[1].PowerState);
         Assert.Contains(_logs.Logs, log => log.Level == LogLevel.Warning && log.Message == "The reboot command for outlet Unknown failed: no reply");
     }

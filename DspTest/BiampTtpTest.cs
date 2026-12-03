@@ -1010,6 +1010,21 @@ public class BiampTtpTest
     }
 
     [Fact]
+    public async Task KeepAlive_ThreeSilentKeepAlives_SetNotResponding_AndAReplySetsOkay()
+    {
+        var (client, dsp) = CreateConnectedDsp();
+        await AnswerTheKeepAliveAfter(_time, client, dsp, TimeSpan.Zero);
+
+        for (var keepAlive = 0; keepAlive <= DeviceBase.MaxSilentPolls; keepAlive++)
+            await FinishTheKeepAlive(_time, dsp.StartPoll());
+        Assert.Equal(CommunicationState.NotResponding, dsp.CommunicationState);
+
+        client.ResponseHandlers?.Invoke($"{TesiraReplies.NoFaults}\r\n");
+
+        Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
+    }
+
+    [Fact]
     public async Task KeepAlive_GivenAFastReply_StartsTheSlowCountAgain()
     {
         var (client, dsp) = CreateConnectedDsp();

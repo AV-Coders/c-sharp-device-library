@@ -54,7 +54,6 @@ public class AppleTvCec : MediaPlayer, ISetTopBox
     private const char PowerOnFunctionKey = '\x6D';
     private const byte MaxLogicalAddress = 0x0E;
     private const string LogicalAddressIssueKey = "logical-address";
-    public const int MaxUnansweredPolls = 3;
     public static readonly TimeSpan KeyHold = TimeSpan.FromMilliseconds(100);
     public static readonly TimeSpan MinimumFrameSpacing = TimeSpan.FromMilliseconds(150);
     public static readonly TimeSpan QueryReplySpacing = TimeSpan.FromMilliseconds(500);
@@ -129,7 +128,6 @@ public class AppleTvCec : MediaPlayer, ISetTopBox
     private char[] _physicalAddress = ['\x10', '\x00'];
     private bool _discovered;
     private bool _isActiveSource;
-    private int _unansweredPolls;
     private readonly TimeSpan _duplicateResponseWindow;
     private string _lastResponse = string.Empty;
     private DateTimeOffset _lastResponseTime = DateTimeOffset.MinValue;
@@ -172,7 +170,6 @@ public class AppleTvCec : MediaPlayer, ISetTopBox
         _commandHeader = (char)((LogicalAddressTv << 4) | logicalAddress);
         _responseHeader = (char)((logicalAddress << 4) | LogicalAddressTv);
         _deviceBroadcastHeader = (char)((logicalAddress << 4) | 0x0F);
-        CommunicationState = CommunicationState.NotAttempted;
         if (logicalAddress > MaxLogicalAddress)
         {
             RaiseOngoingIssue(LogicalAddressIssueKey,
@@ -181,6 +178,7 @@ public class AppleTvCec : MediaPlayer, ISetTopBox
         }
         _cecStream.ResponseHandlers += HandleResponse;
         _cecStream.ConnectionStateHandlers += HandleConnectionState;
+        DeviceSendsResponses = pollTime > 0;
         if (pollTime <= 0)
             return;
         var pollWorker = new ThreadWorker(Poll, TimeSpan.FromSeconds(pollTime), false, _timeProvider);
@@ -215,13 +213,9 @@ public class AppleTvCec : MediaPlayer, ISetTopBox
         {
             if (!_discovered)
                 Discover();
-            if (_unansweredPolls >= MaxUnansweredPolls && CommunicationState != CommunicationState.Error)
-            {
-                LogWarning("No answer to the last {Count} power status polls", _unansweredPolls);
-                CommunicationState = CommunicationState.Error;
+            PollSent();
+            if (CommunicationState == CommunicationState.NotResponding)
                 PowerState = PowerState.Unknown;
-            }
-            _unansweredPolls++;
             SendFrame([_commandHeader, GiveDevicePowerStatus], QueryReplySpacing);
         }
     }
@@ -266,7 +260,6 @@ public class AppleTvCec : MediaPlayer, ISetTopBox
                 return;
 
             CommunicationState = CommunicationState.Okay;
-            _unansweredPolls = 0;
 
             if (isRepeat && IsPhysicalRemoteIntent(header, frame[1]))
             {

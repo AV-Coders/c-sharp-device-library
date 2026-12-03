@@ -300,12 +300,11 @@ public class CiscoRoomOs : Conference
       try
       {
         CommunicationClient.Send(command + "\r\n");
-        CommunicationState = CommunicationState.Okay;
       }
       catch (Exception e)
       {
         LogException(e, $"Failed to send {command}");
-        CommunicationState = CommunicationState.Error;
+        ReportCommunicationError($"A send failed: {e.Message}");
       }
     }
 
@@ -356,6 +355,7 @@ public class CiscoRoomOs : Conference
 
     protected override Task Poll(CancellationToken token)
     {
+      PollSent();
       if (!_uptimeRejected)
         SendRead(UptimeRead);
       return SendHeartbeat();
@@ -426,7 +426,7 @@ public class CiscoRoomOs : Conference
                 CommunicationState = CommunicationState.Okay;
               else if (response.Contains("status=Error"))
               {
-                CommunicationState = CommunicationState.Error;
+                ReportCommunicationError($"Heartbeat failed: {response.Trim()}");
                 Reinitialise();
               }
               return;

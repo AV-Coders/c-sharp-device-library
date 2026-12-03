@@ -23,11 +23,14 @@ public class BlustreamAmf41WTest
     }
 
     [Fact]
-    public void HandleResponse_ReportsErrorOnFail()
+    public void HandleResponse_GivenAFailure_StaysOkayAndRaisesAMomentaryRejection()
     {
         _mockClient.Object.ResponseHandlers?.Invoke("[FAIL] Invalid Argument");
 
-        Assert.Equal(CommunicationState.Error, _matrix.CommunicationState);
+        Assert.Equal(CommunicationState.Okay, _matrix.CommunicationState);
+        var issue = Assert.Single(_matrix.GetIssues());
+        Assert.Equal((DeviceBase.RejectedCommandIssueKey, IssueStatus.Momentary, "The switcher rejected a command with [FAIL] Invalid Argument"),
+            (issue.Key, issue.Status, issue.Message));
     }
 
     [Fact]

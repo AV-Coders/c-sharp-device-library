@@ -49,7 +49,6 @@ public partial class ExtronSw : ExtronSisMatrix, IDisposable
         : base(1, communicationClient, name, timeProvider)
     {
         PowerState = PowerState.Unknown;
-        CommunicationState = CommunicationState.NotAttempted;
         _pollWorker = new ThreadWorker(Poll, TimeSpan.FromSeconds(20), true, TimeProvider);
         CommunicationClient.ResponseHandlers += HandleResponse;
         CommunicationClient.ConnectionStateHandlers += HandleConnectionState;
@@ -122,6 +121,7 @@ public partial class ExtronSw : ExtronSisMatrix, IDisposable
             CommunicationClient.ConnectionState == ConnectionState.Connected)
         {
             ReportMissedReplies();
+            PollSent();
             if (NumberOfInputs == 0)
                 SendCommand(ModelQuery);
             QueryStatus();
@@ -326,7 +326,7 @@ public partial class ExtronSw : ExtronSisMatrix, IDisposable
         }
         CommunicationClient.ResponseHandlers -= HandleResponse;
         CommunicationClient.ConnectionStateHandlers -= HandleConnectionState;
-        CommunicationClient.ConnectionStateHandlers -= HandleRequestedDisconnect;
+        CommunicationClient.ConnectionStateHandlers -= FollowConnectionState;
         // Stop awaits the worker internally. Run it off the caller's UI context so its
         // continuations can complete even while synchronous Dispose waits for them.
         Task.Run(_pollWorker.Stop).GetAwaiter().GetResult();

@@ -33,7 +33,6 @@ public class PhilipsSICP : Display
     private const int PollsPerHealthRead = 5;
     private const int MaxMissedReplies = 3;
     private const string NotReadYet = "Not read yet: read while the display is off";
-    private const string RejectedCommandIssueKey = "rejected-command";
     private static readonly TimeSpan CommandSpacing = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ConnectedPollDelay = TimeSpan.FromSeconds(1);
 
@@ -91,7 +90,7 @@ public class PhilipsSICP : Display
             {
                 if (_gather[0] < MinimumResponseLength)
                 {
-                    CommunicationState = CommunicationState.Error;
+                    ReportCommunicationError($"Response too short {Convert.ToHexString(_gather.ToArray())}");
                     LogWarning("The response was too small: {Response}", Convert.ToHexString(_gather.ToArray()));
                     AddEvent(EventType.Error, "The response was too small");
                     _gather.Clear();
@@ -112,7 +111,7 @@ public class PhilipsSICP : Display
     {
         if (GenerateChecksum(response[..^1]) != response[^1])
         {
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"Bad checksum in {Convert.ToHexString(response)}");
             LogWarning("The response checksum is wrong: {Response}", Convert.ToHexString(response));
             AddEvent(EventType.Error, "The response checksum is wrong");
             return;
@@ -208,13 +207,12 @@ public class PhilipsSICP : Display
 
         using (Trigger.Resume(sent.TriggerId))
         {
-            Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{Convert.ToHexString(sent.Command.Data)} answered {Convert.ToHexString(response)}");
             if (sent.Command.Read is not { } read)
             {
-                RaiseMomentaryIssue($"The display rejected the command {Convert.ToHexString(sent.Command.Data)} with {Convert.ToHexString(response)}",
-                    RejectedCommandIssueKey);
+                ReportRejected(sent.TriggerId, "The display", $"the command {Convert.ToHexString(sent.Command.Data)}", Convert.ToHexString(response));
                 return;
             }
+            Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{Convert.ToHexString(sent.Command.Data)} answered {Convert.ToHexString(response)}");
             if (response[DataIndex] == NotAcknowledged)
             {
                 CountMiss(read, $"a NACK {Convert.ToHexString(response)}");
@@ -330,6 +328,7 @@ public class PhilipsSICP : Display
         if (CommunicationClient.ConnectionState != ConnectionState.Connected)
             return;
 
+        PollSent();
         CountMissedReplies();
         Query([PowerStateGet]);
         if (PowerState == PowerState.Off)

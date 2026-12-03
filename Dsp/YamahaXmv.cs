@@ -18,7 +18,6 @@ public class YamahaXmv : Dsp
     public const string RunModeIssueKey = "run-mode";
     public const string UnansweredRunModeIssueKey = "unanswered-run-mode";
     public const string UnansweredAlertStatusIssueKey = "unanswered-alert-status";
-    public const string RejectedCommandIssueKey = "rejected-command";
     public const string ErrorReplyIssueKey = "error-reply";
     public const string UnreadableReplyIssueKey = "unreadable-reply";
     public const string LimiterIssuePrefix = "limiter:";
@@ -366,6 +365,7 @@ public class YamahaXmv : Dsp
             ReportMissedReplies();
             if (CommunicationClient.ConnectionState != ConnectionState.Connected)
                 return Task.CompletedTask;
+            PollSent();
             _runModeQueries.Request();
             if (!IsRunModeNormal())
                 return Task.CompletedTask;
@@ -400,11 +400,7 @@ public class YamahaXmv : Dsp
                 Array.Clear(_limiting);
             }
             if (connectionState == ConnectionState.Connected)
-            {
                 _runModeQueries.Request();
-                return;
-            }
-            ShowNotConnected();
         }
     }
 
@@ -418,8 +414,7 @@ public class YamahaXmv : Dsp
         using (PushProperties("ReconnectAfterUnansweredRunMode"))
         {
             LogWarning("The amp has not answered {Count} run mode queries, reconnecting", MaxUnansweredRunModeQueries);
-            CommunicationState = CommunicationState.Error;
-            _client.Reconnect();
+            ReconnectAfterSilence(_client);
         }
     }
 
@@ -667,6 +662,11 @@ public class YamahaXmv : Dsp
             }
 
             var command = sent.Command;
+            if (command.Name == SetCommand)
+            {
+                ReportRejected(sent.TriggerId, "The amp", command.Text, line);
+                return;
+            }
             Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{command.Text} answered {line}");
             if (ReadFor(command.Key) is { } read)
             {
@@ -680,11 +680,6 @@ public class YamahaXmv : Dsp
                 RunModeAnswered();
             if (command.Key == AlertStatusQuery)
                 ResolveIssue(UnansweredAlertStatusIssueKey);
-            if (command.Name == SetCommand)
-            {
-                RaiseMomentaryIssue($"The amp rejected {command.Text} with {line}", RejectedCommandIssueKey);
-                return;
-            }
             if (command.Name == GetCommand && ParametersByAddress.TryGetValue(command.Target, out var parameter))
             {
                 if (RejectionCodes.Contains(code) && ControlNames(parameter) is { Count: > 0 } names)

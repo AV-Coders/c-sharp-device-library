@@ -135,6 +135,7 @@ public class SamsungMdc : Display
             return;
         }
 
+        PollSent();
         SendByteArray(_pollPowerCommand);
         if (PowerState == PowerState.Off)
         {
@@ -245,7 +246,7 @@ public class SamsungMdc : Display
         catch (Exception e)
         {
             LogException(e);
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"A send failed: {e.Message}");
         }
     }
 
@@ -429,14 +430,14 @@ public class SamsungMdc : Display
                 ProcessReadNak(response);
                 break;
             default:
-                LogWarning("NAK Received");
-                CommunicationState = CommunicationState.Error;
+                ReportRejected(null, "The display", $"command 0x{response[CommandIndex]:X2}", Convert.ToHexString(response));
                 break;
         }
     }
 
     private void ProcessReadNak(byte[] response)
     {
+        CommunicationState = CommunicationState.Okay;
         byte command = response[CommandIndex];
         var sent = _sent.TakeReply(read => read.Command == command);
         if (sent == null)

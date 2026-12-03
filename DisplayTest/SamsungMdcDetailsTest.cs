@@ -188,11 +188,12 @@ public class SamsungMdcDetailsTest : SamsungPollBench
     }
 
     [Fact]
-    public void HandleResponse_GivenANakForTheVolume_StillReportsACommunicationError()
+    public void HandleResponse_GivenANakForTheVolume_StaysOkayAndRaisesAMomentaryRejection()
     {
         _samsungMdc.HandleResponse(Nak(0x12));
 
-        Assert.Equal(CommunicationState.Error, _samsungMdc.CommunicationState);
+        Assert.Equal(CommunicationState.Okay, _samsungMdc.CommunicationState);
+        Assert.Equal(IssueStatus.Momentary, Assert.Single(_samsungMdc.GetIssues(), issue => issue.Key == DeviceBase.RejectedCommandIssueKey).Status);
     }
 
     [Fact]

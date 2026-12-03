@@ -31,7 +31,6 @@ public abstract class ExtronDtpCpBase : ExtronSisMatrix
     {
         CommunicationClient.ResponseHandlers += HandleResponse;
         PowerState = PowerState.Unknown;
-        CommunicationState = CommunicationState.NotAttempted;
         CommunicationClient.ConnectionStateHandlers += HandleConnectionState;
         HandleConnectionState(CommunicationClient.ConnectionState);
         _pollWorker = new ThreadWorker(Poll, TimeSpan.FromSeconds(20), true, TimeProvider);

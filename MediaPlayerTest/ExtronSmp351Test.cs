@@ -361,6 +361,20 @@ public class ExtronSmp351Test
     }
 
     [Fact]
+    public async Task Poll_ThreeSilentPolls_SetNotResponding_AndAnErrorReplySetsOkay()
+    {
+        var (recorder, client, _) = await ConnectedRecorderAsync();
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            Poll(recorder);
+        Assert.Equal(CommunicationState.NotResponding, recorder.CommunicationState);
+
+        Reply(client, "E22\r\n");
+
+        Assert.Equal(CommunicationState.Okay, recorder.CommunicationState);
+    }
+
+    [Fact]
     public async Task HandleResponse_VerboseModeRejected_LogsAWarningNamingTheCommandAndRaisesNoIssue()
     {
         var (recorder, client, logs) = await ConnectedRecorderAsync();

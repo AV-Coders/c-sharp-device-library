@@ -818,7 +818,7 @@ public class PjLinkTest
         Assert.DoesNotContain(CommunicationState.Okay, states);
 
         _mockClient.Object.ResponseHandlers?.Invoke("PJLINK ERRA\r");
-        Assert.Empty(states);
+        Assert.Equal([CommunicationState.Error], states);
         Assert.Single(_display.GetOngoingIssues(), i => i.Key == PjLink.PasswordIssueKey);
     }
 
@@ -915,22 +915,21 @@ public class PjLinkTest
     }
 
     [Fact]
-    public async Task DoPoll_RaisesABannerIssueAfterRepeatedMissedBanners()
+    public async Task DoPoll_MissedBannersCountAsSilentPolls_UntilTheBannerAndAReply()
     {
         var client = new TestTcpClient();
         var display = new TestablePjLink(client);
         client.SetConnectionState(ConnectionState.Connected);
 
-        for (int i = 0; i < PjLink.MissedBannerPollLimit * PjLink.MissedBannerReconnectLimit; i++)
+        for (int i = 0; i <= DeviceBase.MaxSilentPolls; i++)
             await display.Poll();
 
-        Assert.Equal(PjLink.MissedBannerReconnectLimit, client.Reconnects);
-        Assert.Single(display.GetOngoingIssues(), i => i.Key == PjLink.BannerIssueKey);
-        Assert.Equal(CommunicationState.NotAttempted, display.CommunicationState);
-        Assert.DoesNotContain(display.GetOngoingIssues(), i => i.Key == "communication");
+        Assert.Equal(CommunicationState.NotResponding, display.CommunicationState);
+        var issue = Assert.Single(display.GetOngoingIssues());
+        Assert.Equal(("communication", IssueSeverity.Critical), (issue.Key, issue.Severity));
 
         client.Feed("PJLINK 0\r%1POWR=1\r");
-        Assert.DoesNotContain(display.GetOngoingIssues(), i => i.Key == PjLink.BannerIssueKey);
+        Assert.Empty(display.GetOngoingIssues());
         Assert.Equal(CommunicationState.Okay, display.CommunicationState);
     }
 
@@ -1170,7 +1169,7 @@ public class PjLinkTest
     }
 
     [Fact]
-    public async Task HandleResponse_ErraBannerRaisesPasswordIssueOnly()
+    public async Task HandleResponse_ErraBanner_SetsErrorWithThePasswordIssueOnly()
     {
         var client = new TestTcpClient();
         var display = new TestablePjLink(client);
@@ -1181,9 +1180,8 @@ public class PjLinkTest
             await display.Poll();
 
         Assert.Single(display.GetOngoingIssues(), i => i.Key == PjLink.PasswordIssueKey);
-        Assert.DoesNotContain(display.GetOngoingIssues(), i => i.Key == PjLink.BannerIssueKey);
         Assert.DoesNotContain(display.GetOngoingIssues(), i => i.Key == "communication");
-        Assert.Equal(CommunicationState.NotAttempted, display.CommunicationState);
+        Assert.Equal(CommunicationState.Error, display.CommunicationState);
         Assert.Equal(0, client.Reconnects);
         Assert.Empty(client.Sent);
     }

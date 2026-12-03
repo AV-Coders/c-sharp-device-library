@@ -249,6 +249,7 @@ public partial class ExtronDtp2Cp82 : ExtronDtpCpBase
     protected override void SendPoll()
     {
         ReportMissedReplies();
+        PollSent();
         Send(SignalPresenceQuery);
         ReadUnlessNotSupported(TemperatureQuery);
         ReadAgainIfUnanswered(IdentityQueries);

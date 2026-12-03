@@ -34,6 +34,8 @@ public class CBusLightTest
 
         public override void Send(byte[] bytes) { }
 
+        public void Drop() => ConnectionState = ConnectionState.Disconnected;
+
         public void Disconnect()
         {
             DesiredConnectionState = ConnectionState.Disconnected;
@@ -46,6 +48,17 @@ public class CBusLightTest
     {
         Assert.Same(_mockClient.Object, _light.CommunicationClient);
         Assert.Same(_mockClient.Object, ((IHasCommunicationClient)_light).CommunicationClient);
+    }
+
+    [Fact]
+    public void ConstructedWhileTheClientIsDisconnected_CommunicationStateIsUnknown()
+    {
+        var client = new TestClient();
+        client.Drop();
+
+        var light = new CBusLight("Test Light", new CBusSerialInterface(client, _time), 0x19, CBusRampTime.EightSeconds, timeProvider: _time);
+
+        Assert.Equal(CommunicationState.Unknown, light.CommunicationState);
     }
 
     [Fact]

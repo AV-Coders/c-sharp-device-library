@@ -624,6 +624,7 @@ public class ExtronSmp351 : Recorder
 
     private void HandleErrorReply(string error)
     {
+        CommunicationState = CommunicationState.Okay;
         var description = ErrorMessages.TryGetValue(error, out var message) ? $"{error} ({message})" : error;
         var sent = _sent.TakeError();
         if (sent != null)
@@ -679,6 +680,7 @@ public class ExtronSmp351 : Recorder
         if (CommunicationClient.ConnectionState != ConnectionState.Connected)
             return;
         ReportTheMissedReplies();
+        PollSent();
         Send(InformationQuery);
         _counter++;
         if (_counter % HealthReadPolls == 0)

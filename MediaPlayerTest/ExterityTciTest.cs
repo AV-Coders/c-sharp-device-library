@@ -244,6 +244,20 @@ public class ExterityTciTest
     }
 
     [Fact]
+    public async Task Poll_ThreeSilentPollsAfterTheFirstReads_SetNotResponding_AndAReplySetsOkay()
+    {
+        await ConnectAndWaitForTheReadsAsync(IdentityAndHealthReads.Length);
+
+        for (var poll = 0; poll < DeviceBase.MaxSilentPolls; poll++)
+            Poll();
+        Assert.Equal(CommunicationState.NotResponding, _interface.CommunicationState);
+
+        Reply("^upTime:1 day 02:03:04!");
+
+        Assert.Equal(CommunicationState.Okay, _interface.CommunicationState);
+    }
+
+    [Fact]
     public async Task Reconnection_ReadsEverythingAgain()
     {
         await ConnectAndWaitForTheReadsAsync(IdentityAndHealthReads.Length);

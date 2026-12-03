@@ -271,7 +271,7 @@ public class GlobalCacheContactClosureTest
 
         _client.Receive(BadConnector);
 
-        var issue = IssueFor(GlobalCacheContactClosure.RejectedIssueKey);
+        var issue = IssueFor(GlobalCacheContactClosure.RejectedCommandIssueKey);
         Assert.Equal((IssueStatus.Momentary, IssueSeverity.Minor), (issue?.Status, issue?.Severity));
         Assert.Equal("The Global Cache rejected setstate,1:4,1 with ERR_1:4,003", issue?.Message);
     }
@@ -313,7 +313,7 @@ public class GlobalCacheContactClosureTest
 
         _client.Receive(UnknownCommand);
 
-        Assert.Equal("The Global Cache rejected setstate,1:1,0 with unknowncommand, 001", IssueFor(GlobalCacheContactClosure.RejectedIssueKey)?.Message);
+        Assert.Equal("The Global Cache rejected setstate,1:1,0 with unknowncommand, 001", IssueFor(GlobalCacheContactClosure.RejectedCommandIssueKey)?.Message);
     }
 
     [Fact]
@@ -334,18 +334,18 @@ public class GlobalCacheContactClosureTest
     {
         _client.Receive(BadConnector);
 
-        Assert.Null(IssueFor(GlobalCacheContactClosure.RejectedIssueKey));
+        Assert.Null(IssueFor(GlobalCacheContactClosure.RejectedCommandIssueKey));
     }
 
     [Fact]
-    public void Disconnecting_MakesTheCommunicationStateUnknown()
+    public void Disconnecting_ReportsNotConnected()
     {
         _client.Receive(Relay1Closed);
         _client.SetState(ConnectionState.Connected);
 
         _client.SetState(ConnectionState.Disconnected);
 
-        Assert.Equal(CommunicationState.Unknown, _closure.CommunicationState);
+        Assert.Equal(CommunicationState.NotConnected, _closure.CommunicationState);
     }
 
     [Fact]

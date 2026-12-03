@@ -79,6 +79,20 @@ public class LgCommercialTest
     }
 
     [Fact]
+    public async Task Poll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
+    {
+        SetConnectionState(_mockClient, ConnectionState.Connected);
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await RunDoPoll();
+        Assert.Equal(CommunicationState.NotResponding, _display.CommunicationState);
+
+        _mockClient.Object.ResponseHandlers!.Invoke("a 00 OK01x");
+
+        Assert.Equal(CommunicationState.Okay, _display.CommunicationState);
+    }
+
+    [Fact]
     public void PowerOn_SendsThePowerOnCommand()
     {
         string expectedPowerOnCommand = "ka 00 01\r";
@@ -159,7 +173,7 @@ public class LgCommercialTest
     [Fact]
     public void HandleResponse_UpdatesTheCommunicationState()
     {
-        Assert.Equal(CommunicationState.NotAttempted, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _display.CommunicationState);
 
         _mockClient.Object.ResponseHandlers!.Invoke("a 00 OK01x");
 
@@ -167,11 +181,14 @@ public class LgCommercialTest
     }
 
     [Fact]
-    public void HandleResponse_GivenAnNgResponse_ReportsAnError()
+    public void HandleResponse_GivenAnNgResponse_StaysOkayAndRaisesAMomentaryRejection()
     {
         _mockClient.Object.ResponseHandlers!.Invoke("a 00 NG01x");
 
-        Assert.Equal(CommunicationState.Error, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Okay, _display.CommunicationState);
+        var issue = Assert.Single(_display.GetIssues());
+        Assert.Equal((DeviceBase.RejectedCommandIssueKey, IssueStatus.Momentary, "The display rejected command a with a 00 NG01x"),
+            (issue.Key, issue.Status, issue.Message));
     }
 
     [Theory]

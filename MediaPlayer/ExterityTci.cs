@@ -63,7 +63,6 @@ public class ExterityTci : MediaPlayer, ISetTopBox
         CommunicationClient.ResponseHandlers += HandleResponse;
         CommunicationClient.ConnectionStateHandlers += HandleConnectionState;
         PowerState = PowerState.Unknown;
-        CommunicationState = CommunicationState.Unknown;
         _pollWorker = new ThreadWorker(Poll, PollInterval, false, _timeProvider);
         _ = _pollWorker.Restart();
     }
@@ -129,6 +128,8 @@ public class ExterityTci : MediaPlayer, ISetTopBox
                     .ToList();
                 _unansweredReads.UnionWith(reads);
             }
+            if (reads.Count > 0)
+                PollSent();
             foreach (var param in reads)
                 CommunicationClient.Send($"^get:{param}!\n");
         }

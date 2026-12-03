@@ -142,7 +142,7 @@ public class BoseCspSoIPTest
     }
 
     [Fact]
-    public void HandleConnectionState_GivenADrop_ReportsUnknown()
+    public void HandleConnectionState_GivenADrop_ReportsNotConnected()
     {
         var client = new TestTcpClient();
         client.SetConnectionState(ConnectionState.Connected);
@@ -152,7 +152,7 @@ public class BoseCspSoIPTest
 
         client.SetConnectionState(ConnectionState.Disconnected);
 
-        Assert.Equal(CommunicationState.Unknown, dsp.CommunicationState);
+        Assert.Equal(CommunicationState.NotConnected, dsp.CommunicationState);
     }
 
     [Fact]
@@ -221,6 +221,26 @@ public class BoseCspSoIPTest
         Assert.Contains($"GA\"{GainName} Gain\">1\r", client.Sent);
         Assert.Contains($"GA\"{MuteName} Gain\">2\r", client.Sent);
         Assert.Contains($"GA\"{StringName} Selector\">1\r", client.Sent);
+    }
+
+    [Fact]
+    public async Task Poll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
+    {
+        var (dsp, client) = CreateConnected();
+        RegisterOneOfEachControl(dsp);
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+        {
+            var polling = (Task)typeof(BoseCspSoIP).GetMethod("Poll", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(dsp, [CancellationToken.None])!;
+            await Wait.UntilAsync(_time, QueryGap, () => polling.IsCompleted, "the poll never finished");
+            await polling;
+        }
+        Assert.Equal(CommunicationState.NotResponding, dsp.CommunicationState);
+
+        client.ResponseHandlers!.Invoke($"GA\"{GainName} Gain\">1=12\r");
+
+        Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
     }
 
     [Fact]

@@ -63,7 +63,6 @@ public class CiscoRoomOsVideoMatrix : VideoMatrix
     public CiscoRoomOsVideoMatrix(CommunicationClient communicationClient, string name)
         : base(0, communicationClient, name)
     {
-        CommunicationState = CommunicationState.NotAttempted;
         CommunicationClient.ResponseHandlers += HandleResponse;
         CommunicationClient.ConnectionStateHandlers += HandleConnectionState;
         // A client that logged in before this driver existed will never replay the login line.
@@ -115,9 +114,6 @@ public class CiscoRoomOsVideoMatrix : VideoMatrix
             // Everything learnt from the codec is stale once the session drops; the login line that follows
             // a reconnect triggers Refresh, which repopulates it. The connectors themselves are kept.
             LogDebug("The codec connection is {ConnectionState}, forgetting the connector states", connectionState);
-            CommunicationState = CommunicationClient.DesiredConnectionState == ConnectionState.Disconnected
-                ? CommunicationState.NotAttempted
-                : CommunicationState.Error;
             PowerState = PowerState.Unknown;
             List<CiscoRoomOsVideoConnector> connectors;
             lock (_lock)
@@ -140,7 +136,7 @@ public class CiscoRoomOsVideoMatrix : VideoMatrix
         catch (Exception e)
         {
             LogException(e);
-            CommunicationState = CommunicationState.Error;
+            ReportCommunicationError($"A send failed: {e.Message}");
         }
     }
 

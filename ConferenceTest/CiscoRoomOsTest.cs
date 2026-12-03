@@ -85,6 +85,18 @@ public class CiscoRoomOsTest
         
         _communicationStateHandlers.Verify(x => x.Invoke(CommunicationState.Okay), Times.Once);
     }
+
+    [Fact]
+    public void Poll_ThreeSilentHeartbeats_SetNotResponding_AndAnOkayHeartbeatSetsOkay()
+    {
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            InvokePoll();
+        Assert.Equal(CommunicationState.NotResponding, _codec.CommunicationState);
+
+        _mockClient.Object.ResponseHandlers!.Invoke("*r PeripheralsHeartBeatResult (status=OK): \n");
+
+        Assert.Equal(CommunicationState.Okay, _codec.CommunicationState);
+    }
     
     [Fact]
     public void HeartbeatNotFound_TriggersRegistration()

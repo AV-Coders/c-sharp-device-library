@@ -19,6 +19,10 @@ public class PhilipsSICPTest
         _display = new PhilipsSICP(_mockClient.Object, _displayId, _groupId, "Test", Input.Hdmi1, 23, _time);
     }
 
+    private Task InvokeDoPoll() =>
+        (Task)typeof(PhilipsSICP).GetMethod("DoPoll", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(_display, [CancellationToken.None])!;
+
     [Fact]
     public void PowerOn_SendsThePowerOnCommand()
     {
@@ -109,7 +113,21 @@ public class PhilipsSICPTest
     [Fact]
     public void HandleResponse_UpdatesTheCommunicationState()
     {
-        Assert.Equal(CommunicationState.NotAttempted, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _display.CommunicationState);
+
+        _mockClient.Object.ResponseByteHandlers!.Invoke(new byte[] { 0x06, 0x01, 0x01, 0x19, 0x02, 0x1D });
+
+        Assert.Equal(CommunicationState.Okay, _display.CommunicationState);
+    }
+
+    [Fact]
+    public async Task DoPoll_ThreeSilentPolls_SetNotResponding_AndAReplySetsOkay()
+    {
+        SetConnectionState(_mockClient, ConnectionState.Connected);
+
+        for (var poll = 0; poll <= DeviceBase.MaxSilentPolls; poll++)
+            await InvokeDoPoll();
+        Assert.Equal(CommunicationState.NotResponding, _display.CommunicationState);
 
         _mockClient.Object.ResponseByteHandlers!.Invoke(new byte[] { 0x06, 0x01, 0x01, 0x19, 0x02, 0x1D });
 
@@ -157,7 +175,7 @@ public class PhilipsSICPTest
         _mockClient.Object.ResponseByteHandlers!.Invoke(new byte[] { 0x06, 0x02, 0x01, 0x19, 0x02, 0x1E });
 
         Assert.Equal(PowerState.Unknown, _display.PowerState);
-        Assert.Equal(CommunicationState.NotAttempted, _display.CommunicationState);
+        Assert.Equal(CommunicationState.Unknown, _display.CommunicationState);
     }
 
     private static readonly TimeSpan StartStep = TimeSpan.FromMilliseconds(500);
