@@ -29,10 +29,28 @@ Published to [nuget.org](https://www.nuget.org/packages/AVCoders.Matrix). See th
     plane (`In2 All`, `In2*1 All`, `Out1 In2 All`, leading zeros ignored; output 0 means all outputs). A notice the
     switcher sends unasked in verbose mode 3, such as a tie made from the front panel or the room processor, updates
     the state and answers no command, unless it is exactly the reply a command is waiting for
-  - A rejected control or status command (route, tie, name, HDCP, poll) raises a momentary `rejected-command` issue
-    naming the command and the code, except that `ExtronDtpCpxx` logs the `E13`s to its output HDCP probes at Debug (the whole-output query on a split output, and the A/B queries on an unsplit
-    one). An `E` code with no command awaiting a reply logs a warning with the raw code. A command with no reply
-    within 5 s is logged at Debug at the next poll
+  - A rejected control command raises the ongoing `rejected-command:<command>` issue, for example
+    `rejected-command:route All output 1`: "<switcher name> rejected route All output 1 with E01". It's Major unless
+    the room program sets another severity for the action, and the action's audit entry gets `Rejected`,
+    "route All output 1 answered E01". While it's Major or Critical, communication shows `Degraded`. The actions are
+    public constants:
+
+    | Action | Sent by | Target |
+    | --- | --- | --- |
+    | `ExtronSisMatrix.RouteAction` "route" | a tie with an input (`RouteAV`, `RouteVideo`, `RouteAudio`) | the plane (`All`, `Vid`, `Aud`, or `RGB` for `ExtronIn16Xx` video) for a tie to every output; `<plane> output <n>` for one output; `<plane> output <a>,<b>` for an `ExtronDtpCpxx` tie to a list of outputs |
+    | `ExtronSisMatrix.SetSettingAction` "set" | `ExtronIn16Xx` and `ExtronIn18Xx` settings | the setting's label, e.g. `set Video Mute 1A`, `set Sync Timeout` |
+    | `ExtronDtpCpBase.SyncTimeoutAction` "sync timeout" | `ExtronDtpCpxx` and `ExtronDtp2Cp82` sync timeouts | `output <n>` on `ExtronDtpCpxx`; none on `ExtronDtp2Cp82` |
+    | `ExtronDtp2Cp82.LoopOutAction` "loop out" | `ExtronDtp2Cp82` loop out | none |
+
+    A command never includes the value, so a tie's input isn't part of it. The reply that answers that command
+    resolves it: a tie of another input to the same output and plane resolves a rejected tie, while a tie on another
+    plane or output, a poll or a reconnect leaves it open. A tie to a list of outputs is its own command, apart from
+    the ties to each of those outputs
+  - Any other rejected command that isn't a metadata query (such as a tie read, a name or HDCP read, verbose mode or
+    the loop out read) raises nothing. It sets communication to `Okay`, is logged at Information and writes `Rejected`, "<command> answered <code>", on its audit
+    entry. `ExtronDtpCpxx` logs the `E13`s to its output HDCP probes at Debug instead (the whole-output query on a split
+    output, and the A/B queries on an unsplit one). An `E` code with no command awaiting a reply sets communication to
+    `Okay` and logs a warning with the raw code. A command with no reply within 5 s is logged at Debug at the next poll
   - A metadata query the switcher rejects with `E10`, `E13` or `E14` shows `Not supported: ` and the code in its
     detail, with no issue, and isn't sent again until the switcher reconnects
   - Any other `E` code (e.g. `E22` busy), or no reply within 5 s (checked at the next poll), is
@@ -63,6 +81,11 @@ Published to [nuget.org](https://www.nuget.org/packages/AVCoders.Matrix). See th
   detected input format (`VID_INPUTFORMAT`, read as decimal or `0x` hex) as the input resolution. HDCP is always
   `NotSupported`. HTTP API authentication (`NET_USEHTTPAPIAUTH`) is not supported.
 - `BlustreamAmf41W`
+  - Every `[FAIL]` raises the momentary `rejected-command` issue "The switcher rejected a command with <reply>". It
+    isn't tied to a command: the *AMF41W API Document* RevA1 (`AMF41W API Document RevA1 2306202i.pdf`, pp.6–9)
+    documents no reply to a command, and Blustream's control guides (`Controlling Blustream Products via TCP_IP.pdf`
+    p.11, `Controlling Blustream Products via RS232.pdf` pp.6 and 8) show `[SUCCESS]` only for a matrix `OUTxxON`,
+    without saying that each command gets one reply, in order
 - `Navigator`, `NavEncoder`, `NavDecoder` — endpoints show their serial number, hostname and the `AudI`, `StrmI` and
   `Lnk` fields of the `I` reply as details. The Navigator shows encoder and decoder online, offline and present but
   not connected counts from each inventory report, which it reads on connect and in `SeedSystemState`

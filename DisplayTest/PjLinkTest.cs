@@ -404,13 +404,31 @@ public class PjLinkTest
     }
 
     [Fact]
-    public void HandleResponse_Err2RaisesAMomentaryIssue()
+    public void HandleResponse_Err2ToAQueryRaisesNothingAndSetsOkay()
     {
         _mockClient.Object.ResponseHandlers?.Invoke("%1INPT=ERR2\r");
 
-        var issue = Assert.Single(_display.GetIssues(), i => i.Key == "err2-INPT");
-        Assert.Equal(IssueStatus.Momentary, issue.Status);
+        Assert.Empty(_display.GetIssues());
         Assert.Equal(CommunicationState.Okay, _display.CommunicationState);
+    }
+
+    [Fact]
+    public void HandleResponse_Err2ToASetRaisesOneMajorIssueForTheCommand()
+    {
+        var client = new TestTcpClient();
+        var display = new TestablePjLink(client).NoDiscoveryThrottle();
+        client.SetConnectionState(ConnectionState.Connected);
+        client.Feed("PJLINK 0\r%1CLSS=1\r%1INST=31 32\r");
+
+        for (int i = 0; i < 2; i++)
+        {
+            display.SetInput(Input.Hdmi2);
+            client.Feed("%1INPT=ERR2\r");
+        }
+
+        var issue = Assert.Single(display.GetOngoingIssues());
+        Assert.Equal(("rejected-command:input", IssueSeverity.Major, "Test rejected input with ERR2"), (issue.Key, issue.Severity, issue.Message));
+        Assert.Equal(CommunicationState.Degraded, display.CommunicationState);
     }
 
     [Fact]
@@ -745,16 +763,30 @@ public class PjLinkTest
     }
 
     [Fact]
-    public void HandleResponse_Err2IssueResolvesOnTheNextGoodAnswer()
+    public void HandleResponse_ARejectedSetStaysOpenUntilTheSameSetIsAccepted()
     {
-        for (int i = 0; i < 3; i++)
-            _mockClient.Object.ResponseHandlers?.Invoke("%1INPT=ERR2\r");
-        Assert.Single(_display.GetOngoingIssues(), i => i.Key == "err2-INPT");
+        var client = new TestTcpClient();
+        var display = new TestablePjLink(client).NoDiscoveryThrottle();
+        client.SetConnectionState(ConnectionState.Connected);
+        client.Feed("PJLINK 0\r%1CLSS=1\r%1INST=31 32\r");
+        display.SetInput(Input.Hdmi2);
+        client.Feed("%1INPT=ERR2\r");
 
-        _mockClient.Object.ResponseHandlers?.Invoke("%1INPT=32\r");
+        client.Feed("%1INPT=32\r");
+        display.PowerOn();
+        client.Feed(InventedPowerOk);
 
-        Assert.DoesNotContain(_display.GetOngoingIssues(), i => i.Key == "err2-INPT");
+        Assert.Single(display.GetOngoingIssues(), i => i.Key == "rejected-command:input");
+
+        display.SetInput(Input.Hdmi2);
+        client.Feed(InventedInputOk);
+
+        Assert.DoesNotContain(display.GetOngoingIssues(), i => i.Key == "rejected-command:input");
     }
+
+    // Invented in the set-response shape of PJLink 5-1 p.6; not captured.
+    private const string InventedPowerOk = "%1POWR=OK\r";
+    private const string InventedInputOk = "%1INPT=OK\r";
 
     [Fact]
     public void HandleResponse_ParseIssuesResolveOnTheNextGoodAnswer()
@@ -1156,7 +1188,7 @@ public class PjLinkTest
         client.Feed("%1INPT=ERR1\r");
 
         Assert.DoesNotContain("INPT", display.UnsupportedCommands);
-        Assert.Single(display.GetIssues(), i => i.Key == "err1-INPT");
+        Assert.Single(display.GetIssues(), i => i.Key == "rejected-command:input");
         lock (client.Sent) client.Sent.Clear();
         await display.Poll();
         Assert.Contains("%1INPT ?\r", client.Sent);
@@ -1166,6 +1198,42 @@ public class PjLinkTest
         await display.Poll();
         client.Feed("%1INPT=ERR1\r");
         Assert.DoesNotContain("INPT", display.UnsupportedCommands);
+    }
+
+    [Fact]
+    public async Task HandleResponse_Err1ToACoreQueryRaisesNothingAndKeepsPollingIt()
+    {
+        var client = new TestTcpClient();
+        var display = new TestablePjLink(client).NoDiscoveryThrottle();
+        client.SetConnectionState(ConnectionState.Connected);
+        client.Feed("PJLINK 0\r%1CLSS=1\r%1INST=31 32\r");
+        await display.Poll();
+        Assert.Contains("%1POWR ?\r", client.Sent);
+
+        client.Feed("%1POWR=ERR1\r");
+
+        Assert.DoesNotContain("POWR", display.UnsupportedCommands);
+        Assert.DoesNotContain(display.GetIssues(), i => i.Key.StartsWith(DeviceBase.RejectedCommandIssueKey));
+        Assert.Equal(CommunicationState.Okay, display.CommunicationState);
+    }
+
+    [Fact]
+    public void HandleResponse_Err2ToASet_RecordsTheRejectionOnTheSetsAuditEntry()
+    {
+        var client = new TestTcpClient();
+        var display = new TestablePjLink(client).NoDiscoveryThrottle();
+        client.SetConnectionState(ConnectionState.Connected);
+        client.Feed("PJLINK 0\r%1CLSS=1\r%1INST=31 32\r");
+        var target = $"PjLink-{Guid.NewGuid()}";
+        Trigger.Start();
+        Audit.Record(target, "Set input");
+        display.SetInput(Input.Hdmi2);
+        Trigger.Start();
+
+        client.Feed("%1INPT=ERR2\r");
+
+        var outcome = Assert.Single(Assert.Single(Audit.GetEntries(), entry => entry.Target == target).Outcomes);
+        Assert.Equal((AuditOutcomeKind.Rejected, "input answered ERR2"), (outcome.Kind, outcome.Detail));
     }
 
     [Fact]
@@ -1301,7 +1369,7 @@ public class PjLinkTest
         client.Feed("%1INPT=ERR1\r");
 
         Assert.DoesNotContain("INPT", display.UnsupportedCommands);
-        Assert.Single(display.GetIssues(), i => i.Key == "err1-INPT");
+        Assert.DoesNotContain(display.GetIssues(), i => i.Key.StartsWith(DeviceBase.RejectedCommandIssueKey));
         lock (client.Sent) client.Sent.Clear();
         await display.Poll();
         Assert.Contains("%1INPT ?\r", client.Sent);

@@ -621,6 +621,16 @@ public class CecDisplayTest
         Assert.Equal(CommunicationState.Okay, _display.CommunicationState);
     }
 
+    [Fact]
+    public void HandleResponse_GivenAFeatureAbortForThePowerPoll_SetsOkayWithNoIssue()
+    {
+        // Invented: a Feature Abort of Give Device Power Status, not captured from a TV. Check it against the device.
+        _mockClient.Object.ResponseHandlers!.Invoke("\x0F\x00\x8F\x00");
+
+        Assert.Empty(_display.GetIssues());
+        Assert.Equal(CommunicationState.Okay, _display.CommunicationState);
+    }
+
     [Theory]
     [InlineData('\x00')]
     [InlineData('\x02')]

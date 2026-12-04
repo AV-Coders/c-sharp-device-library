@@ -899,6 +899,19 @@ public class YamahaXmvTest
     }
 
     [Fact]
+    public void ARejectedChannelRead_RaisesNoRejectedCommandIssue_AndTheAmpIsAnswering()
+    {
+        _amp.AddControl(_levelHandler.Object, "E");
+        Receive(RunModeNormal);
+        Receive($"OK get {Power} 0 0 0");
+
+        Receive("ERROR get UnknownAddress");
+
+        Assert.DoesNotContain(_amp.GetIssues(), issue => issue.Key.StartsWith(YamahaXmv.RejectedCommandIssueKey));
+        Assert.True(_amp.IsAnswering());
+    }
+
+    [Fact]
     public void AnInternalErrorToAChannelRead_ShowsTheChannelAsABadControl()
     {
         _amp.AddControl(_levelHandler.Object, "E");
@@ -1046,14 +1059,59 @@ public class YamahaXmvTest
     }
 
     [Fact]
-    public void ARejectedSet_RaisesTheMomentaryRejectedCommandIssue_NamingTheCommandAndTheReply()
+    public void ARejectedSet_RaisesOneMajorIssueForThatControl_AndShowsDegraded()
     {
         _amp.SetAudioMute("B", MuteState.On);
-
+        Receive("ERROR set InvalidArgument");
+        _amp.SetAudioMute("B", MuteState.On);
         Receive("ERROR set InvalidArgument");
 
-        Assert.Equal($"The amp rejected set {MuteB} 0 0 1 with ERROR set InvalidArgument",
-            Assert.Single(_amp.GetIssues(), issue => issue.Key == YamahaXmv.RejectedCommandIssueKey).Message);
+        var issue = Assert.Single(_amp.GetIssues(), issue => issue.Key.StartsWith(YamahaXmv.RejectedCommandIssueKey));
+        Assert.Equal(("rejected-command:set mute B", IssueStatus.Ongoing, IssueSeverity.Major, "Test rejected set mute B with ERROR set InvalidArgument"),
+            (issue.Key, issue.Status, issue.Severity, issue.Message));
+        Assert.Equal(CommunicationState.Degraded, _amp.CommunicationState);
+    }
+
+    [Fact]
+    public void AnAcceptedSetOfAnotherControl_LeavesTheRejectedSetOpen()
+    {
+        _amp.AddControl(_levelHandler.Object, "A");
+        _amp.SetAudioMute("B", MuteState.On);
+        Receive("ERROR set InvalidArgument");
+
+        _amp.SetLevel("A", 50);
+        Receive($"OK set {LevelA} 0 0 -4950 \"-49.50\"");
+
+        Assert.Equal("rejected-command:set mute B", Assert.Single(_amp.GetOngoingIssues()).Key);
+    }
+
+    [Fact]
+    public void AnAcceptedSetOfTheSameControl_ResolvesTheRejectedSet()
+    {
+        _amp.AddControl(_levelHandler.Object, "A");
+        _amp.SetLevel("A", 50);
+        Receive("ERROR set InvalidArgument");
+        Assert.Equal("rejected-command:set level A", Assert.Single(_amp.GetOngoingIssues()).Key);
+
+        _amp.SetLevel("A", 50);
+        Receive($"OK set {LevelA} 0 0 -4950 \"-49.50\"");
+
+        Assert.Empty(_amp.GetOngoingIssues());
+        Assert.Equal(CommunicationState.Okay, _amp.CommunicationState);
+    }
+
+    [Fact]
+    public void RejectedSetsOfPowerAndStringControls_AreNamedByTheirControls()
+    {
+        _amp.PowerOff();
+        Receive("ERROR set InvalidArgument");
+        _amp.SetValue("C Polarity", "Inverse");
+        Receive("ERROR set InvalidArgument");
+        _amp.SetValue("Input Select", "digital");
+        Receive("ERROR set InvalidArgument");
+
+        Assert.Equal(["rejected-command:set C Polarity", "rejected-command:set Input Select", "rejected-command:set power"],
+            _amp.GetOngoingIssues().Select(issue => issue.Key).Where(key => key.StartsWith(YamahaXmv.RejectedCommandIssueKey)).Order());
     }
 
     [Fact]
@@ -1185,7 +1243,7 @@ public class YamahaXmvTest
             Trigger.Start();
             client.Reply("ERROR set InvalidArgument\n");
 
-            var rejection = Assert.Single(logs.Logs, log => log.Message.StartsWith("The amp rejected set"));
+            var rejection = Assert.Single(logs.Logs, log => log.Message.StartsWith("Test rejected set"));
             Assert.Equal(press, rejection.TriggerId);
         }
 

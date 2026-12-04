@@ -616,7 +616,7 @@ public class ExtronSwBenchTest : IDisposable
         Respond(ExtronBenchCaptures.Sw2IdentityReplies[2]);
 
         var issue = Assert.Single(_switcher.GetIssues());
-        Assert.Equal(("rejected-command", IssueStatus.Momentary, "The switcher rejected 2! with E13"), (issue.Key, issue.Status, issue.Message));
+        Assert.Equal(("rejected-command:route All", IssueStatus.Ongoing, $"{_switcher.Name} rejected route All with E13"), (issue.Key, issue.Status, issue.Message));
         Assert.Equal(RouteTrigger, Assert.Single(_logs.Logs, log => log.Level == LogLevel.Warning).TriggerId);
         Assert.Equal(new DeviceDetail("Unit Name", "ROOM-VID-SWI01"), Detail("Unit Name"));
     }

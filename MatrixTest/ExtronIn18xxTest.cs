@@ -1221,7 +1221,7 @@ public class ExtronIn18XxBenchTest
         Respond(["E13", ..ExtronBenchCaptures.In1808StatusReplies, ExtronBenchCaptures.In1808TemperatureReply]);
 
         var issue = Assert.Single(_switcher.GetIssues());
-        Assert.Equal(("rejected-command", IssueStatus.Momentary, "The switcher rejected 4*1! with E13"), (issue.Key, issue.Status, issue.Message));
+        Assert.Equal(("rejected-command:route All output 1", IssueStatus.Ongoing, $"{_switcher.Name} rejected route All output 1 with E13"), (issue.Key, issue.Status, issue.Message));
         Assert.Equal(RouteTrigger, Assert.Single(_logs.Logs, log => log.Level == LogLevel.Warning).TriggerId);
         Assert.Equal(new DeviceDetail("Temperature", "46"), Detail("Temperature"));
     }

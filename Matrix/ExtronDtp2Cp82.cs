@@ -12,6 +12,7 @@ namespace AVCoders.Matrix;
 /// </summary>
 public partial class ExtronDtp2Cp82 : ExtronDtpCpBase
 {
+    public const string LoopOutAction = "loop out";
     public const int InputCount = 8;
     public const int OutputCount = 2;
     public const int LoopOutput = 3;
@@ -315,7 +316,7 @@ public partial class ExtronDtp2Cp82 : ExtronDtpCpBase
             return;
         }
 
-        Send(new ExtronSisCommand($"{EscapeHeader}{input}LOUT\r", LoopOutReplyStart));
+        Send(new ExtronSisCommand($"{EscapeHeader}{input}LOUT\r", LoopOutReplyStart, Control: new ControlCommand(LoopOutAction)));
         AddEvent(EventType.Input, $"Switched the loop out to input {input}");
     }
 
@@ -333,7 +334,7 @@ public partial class ExtronDtp2Cp82 : ExtronDtpCpBase
             return;
         }
 
-        Send(new ExtronSisCommand($"{EscapeHeader}T1*{seconds}SSAV\r", "Ssav"));
+        Send(new ExtronSisCommand($"{EscapeHeader}T1*{seconds}SSAV\r", "Ssav", Control: new ControlCommand(SyncTimeoutAction)));
         AddEvent(EventType.VideoMute, $"Set the output 2 sync timeout to {seconds} seconds");
     }
 }

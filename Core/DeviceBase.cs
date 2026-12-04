@@ -14,6 +14,9 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
     protected const string PowerStateIssueKey = "power-state";
     protected const string CommunicationIssueKey = "communication";
     public const string RejectedCommandIssueKey = "rejected-command";
+    public const string PowerAction = "power";
+    public const string VolumeAction = "volume";
+    public const string MuteAction = "mute";
     public const int MaxSilentPolls = 3;
     private const string DefaultCommunicationError = "Device communication error";
 
@@ -105,6 +108,14 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
         NotifyStateChanges();
         CommunicationState = CommunicationState.Okay;
         Audit.RecordOutcome(triggerId, AuditOutcomeKind.Rejected, Name, $"{command} answered {reply}");
+    }
+
+    protected void ReportReadRejected(string? triggerId, string read, string reply)
+    {
+        CommunicationState = CommunicationState.Okay;
+        using (Trigger.Resume(triggerId))
+            LogInformation("{Name} rejected the read {Read} with {Reply}", Name, read, reply);
+        Audit.RecordOutcome(triggerId, AuditOutcomeKind.Rejected, Name, $"{read} answered {reply}");
     }
 
     protected void ReportCommandAccepted(ControlCommand command)

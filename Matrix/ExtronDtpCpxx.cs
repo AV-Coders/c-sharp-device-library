@@ -346,16 +346,20 @@ public partial class ExtronDtpCpxx : ExtronDtpCpBase
         ReadAgainIfUnanswered(IdentityQueries);
     }
 
-    private protected override void ReportRejected(SentCommand<ExtronSisCommand> rejected, string error)
+    private protected override void HandleReadRejection(SentCommand<ExtronSisCommand> rejected, string error)
     {
         if (rejected.Command.ReplyStart != OutputHdcpReplyStart || error != ExtronSis.InvalidParameter)
         {
-            base.ReportRejected(rejected, error);
+            base.HandleReadRejection(rejected, error);
             return;
         }
+        CommunicationState = CommunicationState.Okay;
         Audit.RecordOutcome(rejected.TriggerId, AuditOutcomeKind.Rejected, Name, $"{rejected.Command.Name} answered {error}");
         LogDebug("The switcher has no output for {Command}: {Error}", rejected.Command.Name, error);
     }
+
+    private static ControlCommand QuickTieCommand(string plane, List<int> outputs) =>
+        new(RouteAction, $"{plane} output {string.Join(",", outputs)}");
 
     public override List<SyncStatus> GetInputs() => [..Inputs];
 
@@ -369,7 +373,7 @@ public partial class ExtronDtpCpxx : ExtronDtpCpBase
         sb.Append("+Q");
         outputs.ForEach(o => sb.Append($"{input}*{o}!"));
         sb.Append('\r');
-        Send(new ExtronSisCommand(sb.ToString(), QuickTie));
+        Send(new ExtronSisCommand(sb.ToString(), QuickTie, Control: QuickTieCommand(ExtronSisTie.VideoAndAudio, outputs)));
 
         AddEvent(EventType.Input, $"Switched outputs [{string.Join(", ", outputs)}] to input {input}");
     }
@@ -388,7 +392,7 @@ public partial class ExtronDtpCpxx : ExtronDtpCpBase
         sb.Append("+Q");
         outputs.ForEach(o => sb.Append($"{input}*{o}%"));
         sb.Append('\r');
-        Send(new ExtronSisCommand(sb.ToString(), QuickTie));
+        Send(new ExtronSisCommand(sb.ToString(), QuickTie, Control: QuickTieCommand(ExtronSisTie.Video, outputs)));
 
         AddEvent(EventType.Input, $"Switched video outputs [{string.Join(", ", outputs)}] to input {input}");
     }
@@ -403,7 +407,7 @@ public partial class ExtronDtpCpxx : ExtronDtpCpBase
         sb.Append("+Q");
         outputs.ForEach(o => sb.Append($"{input}*{o}$"));
         sb.Append('\r');
-        Send(new ExtronSisCommand(sb.ToString(), QuickTie));
+        Send(new ExtronSisCommand(sb.ToString(), QuickTie, Control: QuickTieCommand(ExtronSisTie.Audio, outputs)));
 
         AddEvent(EventType.Input, $"Switched audio output [{string.Join(", ", outputs)}] to input {input}");
     }
@@ -412,7 +416,7 @@ public partial class ExtronDtpCpxx : ExtronDtpCpBase
     {
         if (seconds <= MaximumSyncTimeout)
         {
-            Send(new ExtronSisCommand($"{EscapeHeader}T{output}*{seconds}SSAV\r", "Ssav"));
+            Send(new ExtronSisCommand($"{EscapeHeader}T{output}*{seconds}SSAV\r", "Ssav", Control: new ControlCommand(SyncTimeoutAction, $"output {output}")));
         }
         else
         {

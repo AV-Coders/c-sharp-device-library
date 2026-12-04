@@ -910,7 +910,7 @@ public class ExtronDtpCpxxBenchTest
         Respond("E01", ExtronBenchCaptures.DtpCp108PollReply, SystemStatusReply);
 
         var issue = Assert.Single(_switcher.GetIssues());
-        Assert.Equal(("rejected-command", IssueStatus.Momentary, "The switcher rejected 11*1! with E01"), (issue.Key, issue.Status, issue.Message));
+        Assert.Equal(("rejected-command:route All output 1", IssueStatus.Ongoing, $"{_switcher.Name} rejected route All output 1 with E01"), (issue.Key, issue.Status, issue.Message));
         Assert.Equal(RouteTrigger, Assert.Single(_logs.Logs, log => log.Level == LogLevel.Warning).TriggerId);
         Assert.Equal(new DeviceDetail("System Status", "12.250 35.000 1976 2004"), Detail("System Status"));
     }
@@ -928,7 +928,7 @@ public class ExtronDtpCpxxBenchTest
 
         Assert.Equal("5", _switcher.ComposedOutputs[1].Primary.StreamAddress);
         var issue = Assert.Single(_switcher.GetIssues());
-        Assert.Equal(("rejected-command", IssueStatus.Momentary, "The switcher rejected 11*1! with E13"), (issue.Key, issue.Status, issue.Message));
+        Assert.Equal(("rejected-command:route All output 1", IssueStatus.Ongoing, $"{_switcher.Name} rejected route All output 1 with E13"), (issue.Key, issue.Status, issue.Message));
         Assert.Equal(RouteTrigger, Assert.Single(_logs.Logs, log => log.Level == LogLevel.Warning).TriggerId);
         Assert.Equal(new DeviceDetail("System Status", "12.250 35.000 1976 2004"), Detail("System Status"));
     }

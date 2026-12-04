@@ -1,4 +1,5 @@
-﻿using AVCoders.Core;
+﻿using System.Text;
+using AVCoders.Core;
 
 namespace AVCoders.MediaPlayer;
 
@@ -15,6 +16,8 @@ public class LumensLc300 : Recorder
     public const ushort DefaultPort = 5080;
     public const string DefaultUser = "admin";
     public const string DefaultPassword = "admin";
+    public const string LayoutAction = "layout";
+    public const string VideoSourceAction = "video source";
     public static readonly SerialSpec DefaultSerialSpec =
         new (SerialBaud.Rate9600, SerialParity.None, SerialDataBits.DataBits8, SerialStopBits.Bits1, SerialProtocol.Rs232);
 
@@ -44,10 +47,14 @@ public class LumensLc300 : Recorder
     private const int EventStateIndex = 3;
     private const int ReplyCommandIndex = 5;
     private const int ReplyValueIndex = 7;
+    private const int MinimumCommandFrameLength = 8;
+    private static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(5);
     private static readonly byte[] RecordStatus = "ST"u8.ToArray();
     private static readonly byte[] Layout = "LO"u8.ToArray();
 
     private readonly List<byte> _gather = [];
+    private readonly SentCommandTracker<LumensCommand> _sent = new(ReplyTimeout);
+    private readonly object _sendLock = new();
 
     public int CurrentLayout
     {
@@ -126,7 +133,7 @@ public class LumensLc300 : Recorder
                 HandleReply(frame);
                 break;
             default:
-                ReportRejected(null, "The recorder", "a command", BitConverter.ToString(frame));
+                ReportRejected(_sent.TakeError()?.TriggerId, "The recorder", "a command", BitConverter.ToString(frame));
                 break;
         }
     }
@@ -152,13 +159,22 @@ public class LumensLc300 : Recorder
             return;
         }
 
+        var code = frame.Length >= MinimumCommandFrameLength ? Encoding.ASCII.GetString(frame, ReplyCommandIndex, CommandLength) : "";
         if (frame[ActionIndex] != AckAction)
         {
-            ReportRejected(null, "The recorder", "a command", BitConverter.ToString(frame));
+            var hasParameters = frame.Length > MinimumCommandFrameLength;
+            HandleNak(frame, _sent.TakeReply(command => command.Code == code && command.HasParameters == hasParameters));
             return;
         }
 
+        var sent = _sent.TakeReply(command => command.Code == code);
         CommunicationState = CommunicationState.Okay;
+        if (sent?.Command.Control is { } control)
+        {
+            using (Trigger.Resume(sent.TriggerId))
+            using (PushProperties())
+                ReportCommandAccepted(control);
+        }
         if (frame.Length != ReplyLength)
             return;
 
@@ -173,6 +189,24 @@ public class LumensLc300 : Recorder
         {
             CurrentLayout = frame[ReplyValueIndex];
         }
+    }
+
+    private void HandleNak(byte[] frame, SentCommand<LumensCommand>? sent)
+    {
+        var reply = BitConverter.ToString(frame);
+        if (sent == null)
+        {
+            ReportRejected(null, "The recorder", "a command", reply);
+            return;
+        }
+        if (sent.Command.Control is { } control)
+        {
+            using (Trigger.Resume(sent.TriggerId))
+            using (PushProperties())
+                ReportCommandRejected(sent.TriggerId, control, reply);
+            return;
+        }
+        ReportReadRejected(sent.TriggerId, $"Get {sent.Command.Code}", reply);
     }
 
     private TransportState DecodeTransportState(byte responseByte)
@@ -194,26 +228,31 @@ public class LumensLc300 : Recorder
         {
             if (CommunicationClient.ConnectionState != ConnectionState.Connected)
             {
+                _sent.Clear();
                 return Task.CompletedTask;
             }
         
             PollSent();
-            SendCommand(GetAction, RecordStatus, []);
-            SendCommand(GetAction, Layout, []);
+            SendCommand(GetAction, RecordStatus, [], null);
+            SendCommand(GetAction, Layout, [], null);
         
             return Task.CompletedTask;
         }
     }
 
     private void 
-        SendCommand(byte action, byte[] command, List<byte> parameters)
+        SendCommand(byte action, byte[] command, List<byte> parameters, ControlCommand? control)
     {
         byte length =  (byte)(2 + command.Length + parameters.Count);
         List<byte> bytes = [Header, ExtendedHeader, length, Address, action];
         bytes.AddRange(command);
         parameters.ForEach(bytes.Add);
         bytes.Add(End);
-        CommunicationClient.Send(bytes.ToArray());
+        lock (_sendLock)
+        {
+            _sent.Add(new LumensCommand(Encoding.ASCII.GetString(command), parameters.Count > 0, control));
+            CommunicationClient.Send(bytes.ToArray());
+        }
     }
 
     /// <summary>
@@ -225,7 +264,7 @@ public class LumensLc300 : Recorder
     /// </remarks>
     public override void PowerOn()
     {
-        SendCommand(SetAction, "SR"u8.ToArray(), [0x32]);
+        SendCommand(SetAction, "SR"u8.ToArray(), [0x32], new ControlCommand(PowerAction));
         PowerState = PowerState.On;
     }
 
@@ -236,7 +275,7 @@ public class LumensLc300 : Recorder
     /// </summary>
     public override void PowerOff()
     {
-        SendCommand(SetAction, "SR"u8.ToArray(), [0x31]);
+        SendCommand(SetAction, "SR"u8.ToArray(), [0x31], new ControlCommand(PowerAction));
         PowerState = PowerState.Off;
     }
 
@@ -247,17 +286,17 @@ public class LumensLc300 : Recorder
 
     protected override void DoRecord()
     {
-        SendCommand(SetAction, "RC"u8.ToArray(), []);
+        SendCommand(SetAction, "RC"u8.ToArray(), [], new ControlCommand(RecordAction));
     }
 
     protected override void DoPause()
     {
-        SendCommand(SetAction, "PS"u8.ToArray(), []);
+        SendCommand(SetAction, "PS"u8.ToArray(), [], new ControlCommand(PauseAction));
     }
 
     protected override void DoStop()
     {
-        SendCommand(SetAction, "SP"u8.ToArray(), []);
+        SendCommand(SetAction, "SP"u8.ToArray(), [], new ControlCommand(StopAction));
     }
 
     public void SetLayout(uint layoutIndex)
@@ -270,7 +309,7 @@ public class LumensLc300 : Recorder
                 return;
             }
 
-            SendCommand(SetAction, Layout, [(byte)layoutIndex]);
+            SendCommand(SetAction, Layout, [(byte)layoutIndex], new ControlCommand(LayoutAction));
         }
     }
 
@@ -285,6 +324,8 @@ public class LumensLc300 : Recorder
 
         byte channelbyte = (byte)channel.ToString()[0];
         
-        SendCommand(SetAction, "CH"u8.ToArray(), [channelbyte, index]);
+        SendCommand(SetAction, "CH"u8.ToArray(), [channelbyte, index], new ControlCommand(VideoSourceAction, $"channel {channel}"));
     }
+
+    private sealed record LumensCommand(string Code, bool HasParameters, ControlCommand? Control);
 }

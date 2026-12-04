@@ -87,7 +87,6 @@ public class BoseCspSoIP : Dsp
     private const string IllegalIndex = "02";
     private const string OutOfRange = "03";
     private const string UnknownError = "99";
-    private const string RejectedIssuePrefix = "nak:";
     private const string UntrackedNakIssueKey = "untracked-nak";
     private static readonly TimeSpan QueryGap = TimeSpan.FromMilliseconds(30);
     private static readonly Regex ReplyParser = new(
@@ -99,8 +98,9 @@ public class BoseCspSoIP : Dsp
     private readonly object _controlsLock = new();
     private readonly List<SentCommand> _awaitingReply = [];
     private readonly object _awaitingReplyLock = new();
+    private readonly NamedControls _modules;
 
-    private sealed record SentCommand(string Module, string Command);
+    private sealed record SentCommand(string Module, string Command, ControlCommand? Control, string? TriggerId);
 
     public BoseCspSoIP(TcpClient tcpClient, string name = "Bose", int pollIntervalInMilliseconds = 50000)
         : this(tcpClient, name, pollIntervalInMilliseconds, null)
@@ -110,6 +110,7 @@ public class BoseCspSoIP : Dsp
     internal BoseCspSoIP(TcpClient tcpClient, string name, int pollIntervalInMilliseconds, TimeProvider? timeProvider)
         : base(name, tcpClient, pollIntervalInMilliseconds, timeProvider)
     {
+        _modules = new NamedControls(PushProperties, LogWarning, (key, message) => RaiseOngoingIssue(key, message), ResolveIssue, SetDetail, RemoveDetail);
         CommunicationClient.ResponseHandlers += HandleResponse;
         CommunicationClient.ConnectionStateHandlers += HandleConnectionState;
     }
@@ -152,33 +153,50 @@ public class BoseCspSoIP : Dsp
 
     private void ProcessReply(Match reply)
     {
+        if (reply.Groups[NakGroup].Success)
+        {
+            HandleNak(reply.Groups[NakCodeGroup].Value);
+            return;
+        }
+
         CommunicationState = CommunicationState.Okay;
         if (reply.Groups[AckGroup].Success)
             HandleAck();
-        else if (reply.Groups[NakGroup].Success)
-            HandleNak(reply.Groups[NakCodeGroup].Value);
         else
             HandleQueryReply(reply.Groups[ModuleGroup].Value, reply.Groups[IndexGroup].Value, reply.Groups[ValueGroup].Value);
     }
 
     private void HandleAck()
     {
-        if (TakeNextCommand() is { } command)
-            ResolveIssue($"{RejectedIssuePrefix}{command.Module}");
+        if (TakeNextCommand() is not { } command)
+            return;
+        _modules.ControlReported(command.Module);
+        if (command.Control is { } control)
+            ReportCommandAccepted(control);
     }
 
     private void HandleNak(string code)
     {
         using (PushProperties("HandleNak"))
         {
-            if (TakeNextCommand() is not { } command)
+            var reply = $"NAK {code}: {NakMeaning(code)}";
+            var command = TakeNextCommand();
+            if (command == null)
             {
+                CommunicationState = CommunicationState.Okay;
                 RaiseMomentaryIssue($"The CSP answered NAK {code} ({NakMeaning(code)}) when no command was awaiting a reply",
                     UntrackedNakIssueKey);
-                return;
             }
-            RaiseOngoingIssue($"{RejectedIssuePrefix}{command.Module}",
-                $"The CSP rejected {command.Command.TrimEnd('\r')} with NAK {code}: {NakMeaning(code)}", NakSeverity(code));
+            else if (command.Control is { } control)
+                ReportCommandRejected(command.TriggerId, control, reply);
+            else if (code == InvalidModuleName)
+            {
+                _modules.ShowBadControl(command.Module, $"{BadControlIssuePrefix}{command.Module}",
+                    $"The CSP rejected the read of {command.Module} ({command.Command.TrimEnd('\r')}) with {reply}");
+                CommunicationState = CommunicationState.Okay;
+            }
+            else
+                ReportReadRejected(command.TriggerId, command.Command.TrimEnd('\r'), reply);
         }
     }
 
@@ -191,16 +209,10 @@ public class BoseCspSoIP : Dsp
         _ => "a code the CSP serial control guide does not list"
     };
 
-    private static IssueSeverity NakSeverity(string code) => code switch
-    {
-        InvalidModuleName or IllegalIndex => IssueSeverity.Major,
-        _ => IssueSeverity.Minor
-    };
-
     private void HandleQueryReply(string module, string attribute, string value)
     {
         TakeQueryCommand($"GA\"{module}\">{attribute}\r");
-        ResolveIssue($"{RejectedIssuePrefix}{module}");
+        _modules.ControlReported(module);
 
         // The device echoes the full control name ("Foo Gain", "Foo Selector") but the
         // dictionaries are keyed by the base name consumers registered with.
@@ -211,15 +223,20 @@ public class BoseCspSoIP : Dsp
             select.Value = value;
     }
 
-    private void QueryParameter(string module, int index) => Send(module, $"GA\"{module}\">{index}\r");
+    private void QueryParameter(string module, int index) => Send(module, $"GA\"{module}\">{index}\r", null);
 
-    private void SetParameter(string module, int index, string value) => Send(module, $"SA\"{module}\">{index}={value}\r");
+    private void SetParameter(string module, int index, string value, ControlCommand control) =>
+        Send(module, $"SA\"{module}\">{index}={value}\r", control);
 
-    private void Send(string module, string command)
+    private static ControlCommand SetLevelCommand(string controlName) => new(SetAction, $"{LevelControlType} {controlName}");
+
+    private static ControlCommand SetMuteCommand(string controlName) => new(SetAction, $"{MuteControlType} {controlName}");
+
+    private void Send(string module, string command, ControlCommand? control)
     {
         lock (_awaitingReplyLock)
         {
-            _awaitingReply.Add(new SentCommand(module, command));
+            _awaitingReply.Add(new SentCommand(module, command, control, Trigger.Id));
             if (_awaitingReply.Count > MaxAwaitingReplies)
                 _awaitingReply.RemoveAt(0);
             CommunicationClient.Send(command);
@@ -409,14 +426,14 @@ public class BoseCspSoIP : Dsp
                 LogWarning("Unknown level {ControlName}, not setting it to {Percentage}", controlName, percentage);
             return;
         }
-        SetParameter($"{controlName} Gain", 1, $"{gain.PercentageToDb(percentage)}");
+        SetParameter($"{controlName} Gain", 1, $"{gain.PercentageToDb(percentage)}", SetLevelCommand(controlName));
     }
 
     public override void LevelUp(string controlName, int amount = 1)
-        => SetParameter($"{controlName} Gain", 3, $"{amount}");
+        => SetParameter($"{controlName} Gain", 3, $"{amount}", SetLevelCommand(controlName));
 
     public override void LevelDown(string controlName, int amount = 1)
-        => SetParameter($"{controlName} Gain", 3, $"{-amount}");
+        => SetParameter($"{controlName} Gain", 3, $"{-amount}", SetLevelCommand(controlName));
 
     public override void SetAudioMute(string controlName, MuteState muteState)
     {
@@ -425,14 +442,14 @@ public class BoseCspSoIP : Dsp
             MuteState.On => "O",
             _ => "F",
         };
-        SetParameter($"{controlName} Gain", 2, muteCommand);
+        SetParameter($"{controlName} Gain", 2, muteCommand, SetMuteCommand(controlName));
     }
 
     public override void ToggleAudioMute(string controlName)
-        => SetParameter($"{controlName} Gain", 2, "T");
+        => SetParameter($"{controlName} Gain", 2, "T", SetMuteCommand(controlName));
 
     public override void SetValue(string controlName, string value)
-        => SetParameter($"{controlName} Selector", 1, value);
+        => SetParameter($"{controlName} Selector", 1, value, new ControlCommand(SetAction, controlName));
 
     public override int GetLevel(string controlName)
     {

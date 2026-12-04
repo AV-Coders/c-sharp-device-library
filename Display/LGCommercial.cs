@@ -11,6 +11,11 @@ public class LGCommercial : Display, ISetTopBox
     // Source:
     // https://www.lg.com/ca_en/support/product-support/troubleshoot/help-library/cs-CT52001643-20153058982994/
     public static readonly ushort DefaultPort = 9761;
+    private static readonly ControlCommand PowerCommand = new(PowerAction);
+    private static readonly ControlCommand InputCommand = new(InputAction);
+    private static readonly ControlCommand VolumeCommand = new(VolumeAction);
+    private static readonly ControlCommand MuteCommand = new(MuteAction);
+    private static readonly ControlCommand ChannelCommand = new(ChannelAction);
     private readonly byte[]? _wolPacket;
     private readonly int _setId;
     private const string PollArgument = "FF";
@@ -22,6 +27,7 @@ public class LGCommercial : Display, ISetTopBox
     private readonly string _channelHeader = "ma";
     private const string SignalStatusArgument = "02 FF";
     private const char ReplyTerminator = 'x';
+    private const int ReplyLetterIndex = 1;
     private const char PowerReply = 'a';
     private const char InputReply = 'b';
     private const char VolumeReply = 'f';
@@ -49,9 +55,11 @@ public class LGCommercial : Display, ISetTopBox
     private static readonly LgRead[] OffReads = [SerialRead, SoftwareVersionRead, TemperatureRead, SignalRead];
     private string _gather = "";
     private readonly object _readsLock = new();
+    private readonly object _sendLock = new();
     private readonly HashSet<LgRead> _owedIdentity = [..IdentityReads];
     private readonly Dictionary<LgRead, int> _missedReplies = new();
     private readonly SentCommandTracker<LgRead> _sent;
+    private readonly SentCommandTracker<LgCommand> _commands;
     private bool _temperatureUnsupported;
     private bool _signalUnsupported;
     private int _polls;
@@ -121,6 +129,7 @@ public class LGCommercial : Display, ISetTopBox
         CommunicationClient.ResponseHandlers += HandleResponse;
         _setId = setId;
         _sent = new SentCommandTracker<LgRead>(CommandSpacing, TimeProvider);
+        _commands = new SentCommandTracker<LgCommand>(CommandSpacing, TimeProvider);
         if (mac != null)
             _wolPacket = TryBuildWolPacket(mac);
         foreach (var read in OffReads)
@@ -130,6 +139,7 @@ public class LGCommercial : Display, ISetTopBox
     protected override void HandleConnectionState(ConnectionState connectionState)
     {
         _sent.Clear();
+        _commands.Clear();
         if (connectionState != ConnectionState.Connected)
             return;
         lock (_readsLock)
@@ -183,6 +193,7 @@ public class LGCommercial : Display, ISetTopBox
         if (status != Acknowledged)
             return;
         CommunicationState = CommunicationState.Okay;
+        ProcessAcceptance(command);
 
         switch (command)
         {
@@ -232,6 +243,16 @@ public class LGCommercial : Display, ISetTopBox
         }
     }
 
+    private void ProcessAcceptance(char reply)
+    {
+        var sent = _commands.TakeReply(command => command.Header[ReplyLetterIndex] == reply);
+        if (sent?.Command.Control is not { } control)
+            return;
+        using (Trigger.Resume(sent.TriggerId))
+        using (PushProperties())
+            ReportCommandAccepted(control);
+    }
+
     private void ProcessReadReply(char reply, string data, string response)
     {
         var sent = _sent.TakeReply(read => read.Reply == reply);
@@ -272,13 +293,32 @@ public class LGCommercial : Display, ISetTopBox
                 ProcessReadRejection(command, response);
                 break;
             default:
-                ReportRejected(null, "The display", $"command {command}", response);
+                ProcessCommandRejection(command, response);
                 break;
         }
     }
 
+    private void ProcessCommandRejection(char reply, string response)
+    {
+        var sent = _commands.TakeReply(command => command.Header[ReplyLetterIndex] == reply);
+        if (sent == null)
+        {
+            ReportRejected(null, "The display", $"command {reply}", response);
+            return;
+        }
+        if (sent.Command.Control is { } control)
+        {
+            using (Trigger.Resume(sent.TriggerId))
+            using (PushProperties())
+                ReportCommandRejected(sent.TriggerId, control, response);
+            return;
+        }
+        ReportReadRejected(sent.TriggerId, sent.Command.Header, response);
+    }
+
     private void ProcessReadRejection(char reply, string response)
     {
+        CommunicationState = CommunicationState.Okay;
         var sent = _sent.TakeReply(read => read.Reply == reply);
         if (sent == null)
         {
@@ -385,6 +425,24 @@ public class LGCommercial : Display, ISetTopBox
 
     private void SendCommand(string header, string value) => CommunicationClient.Send($"{header} {_setId:d2} {value}\r");
 
+    private void SendPoll(string header)
+    {
+        lock (_sendLock)
+        {
+            _commands.Add(new LgCommand(header, null));
+            SendCommand(header, PollArgument);
+        }
+    }
+
+    private void SendControl(string header, string value, ControlCommand control)
+    {
+        lock (_sendLock)
+        {
+            _commands.Add(new LgCommand(header, control));
+            SendCommand(header, value);
+        }
+    }
+
     protected override async Task DoPoll(CancellationToken token)
     {
         // PowerState is only updated from ka poll responses (see ProcessResponse) - a
@@ -403,13 +461,13 @@ public class LGCommercial : Display, ISetTopBox
         }
 
         PollSent();
-        SendCommand(_powerHeader, PollArgument);
+        SendPoll(_powerHeader);
         await Task.Delay(CommandSpacing, TimeProvider, token);
-        SendCommand(_inputHeader, PollArgument);
+        SendPoll(_inputHeader);
         await Task.Delay(CommandSpacing, TimeProvider, token);
-        SendCommand(_volumeHeader, PollArgument);
+        SendPoll(_volumeHeader);
         await Task.Delay(CommandSpacing, TimeProvider, token);
-        SendCommand(_muteHeader,  PollArgument);
+        SendPoll(_muteHeader);
 
         if (PowerState == PowerState.Off)
             await ReadWhileOff(token);
@@ -528,21 +586,21 @@ public class LGCommercial : Display, ISetTopBox
 
     protected override void DoPowerOn()
     {
-        SendCommand(_powerHeader, "01");
+        SendControl(_powerHeader, "01", PowerCommand);
         SendWol();
     }
 
-    protected override void DoPowerOff() => SendCommand(_powerHeader, "00");
+    protected override void DoPowerOff() => SendControl(_powerHeader, "00", PowerCommand);
 
-    protected override void DoSetInput(Input input) => SendCommand(_inputHeader, InputDictionary[input]);
+    protected override void DoSetInput(Input input) => SendControl(_inputHeader, InputDictionary[input], InputCommand);
 
-    protected override void DoSetVolume(int percentage) => SendCommand(_volumeHeader, $"{percentage:x2}");
+    protected override void DoSetVolume(int percentage) => SendControl(_volumeHeader, $"{percentage:x2}", VolumeCommand);
 
-    protected override void DoSetAudioMute(MuteState state) => SendCommand(_muteHeader, MuteDictionary[state]);
+    protected override void DoSetAudioMute(MuteState state) => SendControl(_muteHeader, MuteDictionary[state], MuteCommand);
 
-    public void ChannelUp() => SendCommand(_irccHeader, "00");
+    public void ChannelUp() => SendControl(_irccHeader, "00", new ControlCommand(RemoteButtonAction, RemoteButton.ChannelUp.ToString()));
 
-    public void ChannelDown() => SendCommand(_irccHeader, "01");
+    public void ChannelDown() => SendControl(_irccHeader, "01", new ControlCommand(RemoteButtonAction, RemoteButton.ChannelDown.ToString()));
 
     public IReadOnlyCollection<RemoteButton> SupportedButtons => RemoteButtonMap.Keys;
 
@@ -556,7 +614,7 @@ public class LGCommercial : Display, ISetTopBox
             return;
         }
 
-        SendCommand(_irccHeader, code);
+        SendControl(_irccHeader, code, new ControlCommand(RemoteButtonAction, button.ToString()));
 
         if (button == RemoteButton.Power)
             DesiredPowerState = PowerState.Unknown;
@@ -571,7 +629,7 @@ public class LGCommercial : Display, ISetTopBox
             AddEvent(EventType.Error, $"Channel {channel} is negative");
             return;
         }
-        SendCommand(_channelHeader, $"00 {channel:X2} 10");
+        SendControl(_channelHeader, $"00 {channel:X2} 10", ChannelCommand);
     }
 
     public void ToggleSubtitles()
@@ -584,4 +642,6 @@ public class LGCommercial : Display, ISetTopBox
     }
 
     private sealed record LgRead(string Name, string Header, string Argument, char Reply, string IssueKey, string Label);
+
+    private sealed record LgCommand(string Header, ControlCommand? Control);
 }

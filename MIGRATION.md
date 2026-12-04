@@ -32,8 +32,7 @@ Existing Major issues now show `Degraded` too. For example:
 
 - `power-state` and `input` while a display's polled power or input differs from what was asked for
 - `bad-control:<name>` on the Q-SYS, Yamaha and Biamp drivers
-- a momentary issue that has escalated to Major, such as BiampTtp's `unanswered-query` or
-  SonySimpleIpControl's `rejected-<CMD>`
+- a momentary issue that has escalated to Major, such as BiampTtp's `unanswered-query`
 - CasambiNetwork's `inventory`, and TrippLitePdu's `input-redundancy`
 - a driver's own comms key (`login`, `password`, `session`, …) that's still open when the
   driver sets `Okay`
@@ -80,10 +79,28 @@ device `Okay`:
 camera.SetRejectionSeverity(SonyVisca.RecallPresetAction, IssueSeverity.Minor);
 ```
 
+`ReportReadRejected(triggerId, read, reply)` (protected, on `DeviceBase`) is the counterpart for a
+rejected read or poll: it raises nothing, sets `Okay`, logs "<Name> rejected the read <read> with
+<reply>" at Information, and marks the read's audit entry Rejected, `<read> answered <reply>`.
+
+`DeviceBase.PowerAction` is "power", the one power action for every driver.
+`DeviceBase.VolumeAction` "volume" and `DeviceBase.MuteAction` "mute" are shared the same way.
+
 `ReportRejected` and its momentary `rejected-command` issue are unchanged. `LGCommercial`,
-`SamsungMdc`, `PhilipsSICP`, `YamahaXmv`, `GlobalCacheContactClosure`, `BlustreamAmf41W`,
-`ExtronSisMatrix`, `ExtronDtpCpxx` and `LumensLc300` call it, and `SonyVisca` calls it for an
-error that matches no waiting command.
+`SamsungMdc`, `LumensLc300`, `SonyVisca`, `SonySimpleIpControl`, `QsysQrc` and `BiampTtp` call it
+for an error that matches no waiting command, `LumensLc300` also for its bare NAK, `QsysEcp` for a
+`control_read_only` or `core_read_only` that names no control, and `BlustreamAmf41W` for every
+`[FAIL]`.
+
+As for any issue, raising a rejection issue adds an Error event with its message, and resolving it
+adds `Resolved: rejected-command:<command>`.
+
+## Removed and moved constants
+
+- `QsysEcp.ReadOnlyIssueKey` ("read-only-control") is removed. See [QsysEcp](#qsysecp).
+- `QsysQrc.RejectedIssueKey` ("rejected-request") is removed. See [QsysQrc](#qsysqrc).
+- `SonyVisca.PowerAction` moved to `DeviceBase.PowerAction`. `SonyVisca.PowerAction` still
+  compiles, since `SonyVisca` derives from `DeviceBase`.
 
 ## SonyVisca, AverVisca and the IV-CAMs
 
@@ -91,7 +108,7 @@ The actions are public constants:
 
 | Driver | Actions |
 | --- | --- |
-| `SonyVisca`, and every driver built on it | `PowerAction` "power", `ZoomAction` "zoom", `PanTiltAction` "pan/tilt", `FocusAction` "focus", `RecallPresetAction` "recall preset", `SavePresetAction` "save preset" |
+| `SonyVisca`, and every driver built on it | `DeviceBase.PowerAction` "power", `ZoomAction` "zoom", `PanTiltAction` "pan/tilt", `FocusAction` "focus", `RecallPresetAction` "recall preset", `SavePresetAction` "save preset" |
 | `ITrackingCamera` (`AverVisca`, `CrestronIvCamI12`) | `ITrackingCamera.SetTrackingAction` "set tracking" |
 | `CrestronIvCamI12` | `SelectCameraAction` "select camera", `SetIntelligentSwitchingAction` "set intelligent switching", `SetCompanionCameraAction` "set companion camera", `ClearCompanionCamerasAction` "clear companion cameras" |
 
@@ -133,6 +150,392 @@ none. A set companion camera command's target is the companion's number.
     now add `Unable to power: …`, `Unable to zoom: …` and so on.
 - In a driver derived from `SonyVisca`, `SendCommand(bytes, description, onCompleted)` is now
   `SendCommand(bytes, command, onCompleted, onRejected)`, and the `ControlCommand` is required.
+
+## The other drivers' actions
+
+These drivers now raise `rejected-command:<command>` for a rejected control command, and publish
+their actions as constants:
+
+| Driver | Actions | Target |
+| --- | --- | --- |
+| `LGCommercial`, `SamsungMdc`, `PhilipsSICP`, `SonySimpleIpControl` | `DeviceBase.PowerAction` "power", `Display.InputAction` "input", `DeviceBase.VolumeAction` "volume", `DeviceBase.MuteAction` "mute" | none |
+| `BarcoPulse` | `DeviceBase.PowerAction` "power", `Display.InputAction` "input", `SubscribeAction` "subscribe" | none |
+| `LGCommercial`, `SonySimpleIpControl` | `Display.ChannelAction` "channel" | none |
+| `LGCommercial`, `SonySimpleIpControl` | `Display.RemoteButtonAction` "remote button" | the `RemoteButton` name: `SendIRCode(RemoteButton.Home)` is `remote button Home`, `ChannelUp()` is `remote button ChannelUp` |
+| `SonySimpleIpControl` | `VideoMuteAction` "video mute" | none |
+| `PjLink` | `DeviceBase.PowerAction` "power", `Display.InputAction` "input", `DeviceBase.MuteAction` "mute", `FreezeAction` "freeze", `SpeakerVolumeAction` "speaker volume", `MicrophoneVolumeAction` "microphone volume" | none |
+| `YamahaXmv` | `Dsp.SetAction` "set" | the control the set writes: `level A`, `mute B`, `power`, or a string control's name (`C Polarity`, `C Input Select`, `Input Select`); the address for any other parameter |
+| `BoseCspSoIP` | `Dsp.SetAction` "set" | `level <name>` for a level, `mute <name>` for a mute, `<name>` for a selector |
+| `QsysEcp`, `QsysQrc` | `Dsp.SetAction` "set" | the control name |
+| `QsysQrc` | `RecallSnapshotAction` "recall snapshot" | `<name> <snapshot>`, e.g. `recall snapshot Room 7` |
+| `BiampTtp` | `Dsp.SetAction` "set" | `level <tag> <index>`, `mute <tag> <index>` or `state <tag> <index>` |
+| `BiampTtp` | `RecallPresetAction` "recall preset" | the preset's number or name |
+| `GlobalCacheContactClosure` | `SetRelayAction` "set relay" | `<module>:<relay>`, e.g. `set relay 1:4` |
+| `ExtronSisMatrix`: `ExtronIn16Xx`, `ExtronIn18Xx`, `ExtronSw`, `ExtronDtpCpxx`, `ExtronDtp2Cp82` | `RouteAction` "route" | the plane for a tie to every output (`route All`); `<plane> output <n>` for one output (`route Vid output 2`); `<plane> output <a>,<b>` for an `ExtronDtpCpxx` tie to a list of outputs (`route All output 1,3`) |
+| `ExtronSisMatrix`: `ExtronIn16Xx`, `ExtronIn18Xx` | `SetSettingAction` "set" | the setting's label: `set Video Mute 1A`, `set Sync Timeout` |
+| `ExtronDtpCpBase`: `ExtronDtpCpxx`, `ExtronDtp2Cp82` | `SyncTimeoutAction` "sync timeout" | `output <n>` on `ExtronDtpCpxx`; none on `ExtronDtp2Cp82` |
+| `ExtronDtp2Cp82` | `LoopOutAction` "loop out" | none |
+| `LumensLc300` | `DeviceBase.PowerAction` "power", `Recorder.RecordAction` "record", `Recorder.PauseAction` "pause", `Recorder.StopAction` "stop", `LayoutAction` "layout" | none |
+| `LumensLc300` | `VideoSourceAction` "video source" | `channel <n>` |
+| `ExtronSmp351` | `Recorder.RecordAction` "record", `Recorder.StopAction` "stop", `Recorder.PauseAction` "pause", `Recorder.MarkerAction` "marker" | none |
+| `MagewellDirectorPlus` | `Recorder.RecordAction` "record", `Recorder.StopAction` "stop", `SwitchSceneAction` "switch scene", `TakePreviewAction` "take preview", `QuickSwitchAction` "quick switch", `FadeToBlackAction` "fade to black", `FreezeAction` "freeze", `StopAllStreamsAction` "stop all streams" | none |
+| `MagewellDirectorPlus` | `StreamAction` "stream" | the destination id, e.g. `stream 1789241795392` |
+| `MagewellDirectorPlus` | `DeviceBase.VolumeAction` "volume", `DeviceBase.MuteAction` "mute" | the audio channel's name, e.g. `mute Mic 1` |
+| `TrippLitePdu` | `DeviceBase.PowerAction` "power", `CycleAction` "cycle" | `outlet <device index>.<outlet number>`, such as `outlet 1.1` |
+| `ThorRf11IqPdu` | `DeviceBase.PowerAction` "power" | the outlet's name |
+| `ThorRf11IqPdu` | `BuzzerAction` "buzzer" | `circuit <n>` |
+| `ThorRf11IqPdu` | `SilenceBuzzerAction` "silence buzzer" | none |
+
+Power on and power off are both `power`, every input is `input`, every scene switch is `switch
+scene`, fade to black on and off are both `fade to black`, freeze and unfreeze are both `freeze`,
+and starting and stopping a stream are both `stream <id>`.
+
+Only the command's own success reply resolves its issue: the reply the driver matches to that
+command. Each of these drivers raises the issue before it sets `Okay`, so a device coming back from
+`NotResponding`, `Error` or `Unknown` with a Major rejection is announced as `Degraded` alone.
+
+## LGCommercial, SamsungMdc and PhilipsSICP
+
+LG and Samsung now track their power, input, volume and mute polls with their control commands, in
+send order. LG gives a reply to the oldest command waiting with that reply letter, and Samsung to
+the oldest waiting with that command byte. Philips already tracked every command: a NACK or NAV
+goes to the oldest command waiting, and an ACK to the oldest control command waiting, as before.
+
+- An LG NG used to raise the momentary `rejected-command` issue "The display rejected command a
+  with a 01 NG01x", with no audit outcome. An NG to a control command now raises the ongoing
+  `rejected-command:power` issue (or the command's) "<Name> rejected power with a 01 NG01x", and its
+  audit entry gets "power answered a 01 NG01x". An NG to a poll raises nothing: it sets `Okay`, logs
+  "<Name> rejected the read ka with a 01 NG01x" at Information, and writes "ka answered a 01 NG01x" on
+  the poll's audit entry. An NG with no command waiting is unchanged.
+- An LG NG to a Details read (`fy`, `fz`, `dn`, `sv`) now also sets `Okay`.
+- A Samsung NAK used to raise the momentary `rejected-command` issue "The display rejected command
+  0x11 with <reply hex>", with no audit outcome. A NAK to a control command now raises the ongoing
+  issue "<Name> rejected power with <reply hex>", and its audit entry gets "power answered <reply
+  hex>". A NAK to a poll raises nothing: it sets `Okay`, logs "<Name> rejected the read 0x11 with
+  <reply hex>" at Information, and writes "0x11 answered <reply hex>" on the poll's audit entry. A
+  NAK with no command waiting is unchanged.
+- A Philips NACK or NAV to a control command or a poll used to raise the momentary
+  `rejected-command` issue "The display rejected the command 1801 with <reply hex>", and the audit
+  outcome "the command 1801 answered <reply hex>". To a control command it now raises the ongoing
+  issue "<Name> rejected power with <reply hex>", with the audit outcome "power answered <reply
+  hex>". To a poll it raises nothing: it sets `Okay`, logs "<Name> rejected the read 19 with <reply
+  hex>" at Information, and writes "19 answered <reply hex>". A NACK or NAV to a Details read, or
+  with no command waiting, is handled as before.
+
+## YamahaXmv
+
+An `ERROR` to a set used to raise the momentary `rejected-command` issue naming the whole command
+line, value included: "The amp rejected set <address> 0 0 1 with ERROR set InvalidArgument", with
+the audit outcome "set <address> 0 0 1 answered ERROR set InvalidArgument". It now raises an
+ongoing issue named for the control the set writes, such as `rejected-command:set mute B` "<Name>
+rejected set mute B with ERROR set InvalidArgument", with the audit outcome "set mute B answered
+ERROR set InvalidArgument". Levels read `level A`, power `power`, and the string controls their
+names: `C Polarity`, `C Input Select`, `Input Select`. A set of any other address, such as one sent
+from the comms console, is named by its address. The `OK` or `OKm` to a later set of the same
+control resolves it; a `NOTIFY set`, a get or a set of another control doesn't. Other `ERROR`
+replies are unchanged.
+
+## GlobalCacheContactClosure
+
+An `ERR_` or `unknowncommand` reply used to raise the momentary Minor `rejected-command` issue "The
+Global Cache rejected setstate,1:4,1 with ERR_1:4,003", with the audit outcome "setstate,1:4,1
+answered ERR_1:4,003".
+
+- To a `setstate` it now raises the ongoing Major `rejected-command:set relay 1:4` issue "<Name>
+  rejected set relay 1:4 with ERR_1:4,003", with the audit outcome "set relay 1:4 answered
+  ERR_1:4,003". The `state` reply to a later `setstate` of that relay resolves it; a `state` reply to
+  a `getstate` doesn't.
+- To a `getstate` it raises nothing: it sets `Okay`, logs "<Name> rejected the read getstate,1:4
+  with ERR_1:4,003" at Information, and writes "getstate,1:4 answered ERR_1:4,003" on
+  the read's audit entry.
+
+## Extron SIS switchers
+
+`ExtronIn16Xx`, `ExtronIn18Xx`, `ExtronSw`, `ExtronDtpCpxx` and `ExtronDtp2Cp82`: an `E` code to any
+command other than a metadata query used to raise the momentary `rejected-command` issue "The switcher
+rejected 11*1! with E01", with the audit outcome "11*1! answered E01".
+
+- To a control command it now raises the ongoing `rejected-command:route All output 1` issue (or
+  the command's) "<Name> rejected route All output 1 with E01", with the audit outcome "route All
+  output 1 answered E01". The reply that answers that command resolves it, so a tie of any input to
+  the same output and plane does; a tie on another plane or output doesn't. A tie to a list of
+  outputs is its own command.
+- To any other command (such as a tie read, a name or HDCP read, verbose mode or the loop out read)
+  it raises nothing: it sets `Okay`, logs "<Name> rejected the read <command> with <code>" at Information,
+  and writes "<command> answered <code>" as before. `ExtronDtpCpxx` still logs the `E13` to an output
+  HDCP probe at Debug.
+- Metadata queries, and an `E` code with no command waiting, are handled as before.
+
+## LumensLc300
+
+Every NAK used to raise the momentary `rejected-command` issue "The recorder rejected a command with
+<reply>", with no audit outcome. Commands and the `ST` and `LO` polls are now tracked in send order
+for 5 s. An ACK goes to the oldest command waiting with its command code. A framed NAK echoes the
+parameters sent (RS182 p.7), so it goes to the oldest command waiting with its command code that
+was sent with parameters when the NAK carries any, and without when it carries none: a NAK to the
+`LO` poll never goes to a waiting `SetLayout`. A poll while the connection is down forgets every
+command waiting.
+
+- A framed NAK to a control command now raises the ongoing `rejected-command:record` issue (or the
+  command's) "<Name> rejected record with 55-F0-04-01-15-52-43-0D", with the audit outcome "record
+  answered 55-F0-04-01-15-52-43-0D". The same command's ACK resolves it.
+- A framed NAK to a poll raises nothing: it sets `Okay`, logs "<Name> rejected the read Get ST with
+  <reply>" at Information, and writes "Get ST answered <reply>" (or `Get LO`) on the poll's audit
+  entry.
+- The bare `15 0D` NAK still raises the momentary `rejected-command` issue "The recorder rejected a
+  command with 15-0D". It now takes the oldest command waiting, whose audit entry gets "a command
+  answered 15-0D", so later replies still go to their own commands.
+- A framed NAK with no command waiting is unchanged.
+
+## Drivers that had their own rejection issues
+
+The drivers in this section raised their own rejection issues, under their own keys, with their
+own escalation. Those keys are gone, apart from `unacknowledged-command` on `TrippLitePdu` and
+`ThorRf11IqPdu`, which stays for a command with no reply, and on `ThorRf11IqPdu` for a command
+answered with an HTTP error status. A rejected control command raises
+`rejected-command:<command>` as above. Each issue's Warning log line and Error event carry its
+message, so they change with it. A rejected read that goes through `ReportReadRejected` is logged
+at Information and adds no event.
+
+### SonySimpleIpControl
+
+An `A` answer of `FFFFFFFFFFFFFFFF` or `NNNNNNNNNNNNNNNN` to a control command used to raise the
+momentary Minor issue `rejected-<CMD>`, such as `rejected-POWR`: "POWR command was rejected by the
+TV" or "POWR command is not supported by this TV", with the Warning "POWR was rejected by the TV" or
+"POWR is not supported by this TV". The third in a row escalated it to a Major ongoing issue, which
+the command's `0000000000000000` answer or any change of connection state resolved. There was no
+audit outcome.
+
+- It now raises the ongoing issue `rejected-command:power` (or the command's), "<Name> rejected
+  power with FFFFFFFFFFFFFFFF", and the action's audit entry gets "power answered
+  FFFFFFFFFFFFFFFF". The commands are `power` (POWR), `input` (INPT), `volume` (VOLU), `mute`
+  (AMUT), `video mute` (PMUT), `channel` (CHNN) and `remote button <button>` (IRCC).
+- The `0000000000000000` answer to a later command with the same action and target resolves it. A
+  change of connection state leaves it open.
+- An `NNNNNNNNNNNNNNNN` answer with no command waiting raises the momentary `rejected-command`
+  issue "<Name> rejected POWR with NNNNNNNNNNNNNNNN" in place of `rejected-POWR`.
+- An answer no longer sets `Okay` before it's matched: a rejected control command raises its
+  issue first. Other frames set `Okay` as before, and answers to enquiries are unchanged.
+
+### BarcoPulse
+
+An error reply other than -32001 used to raise the momentary Minor `rejected-request-<request>`
+issue, "The projector rejected <request>: <reply>". After 3 rejections of that request it
+escalated to a Major ongoing issue, which the next accepted answer to the same request resolved. The
+audit entry got "<request> answered <reply>", and no error reply set `Okay`.
+
+- An error to `system.poweron`, `system.poweroff`, a source change (`property.set
+  image.window.main.source`) or `property.subscribe` now raises the ongoing issue
+  `rejected-command:power`, `rejected-command:input` or `rejected-command:subscribe`, "<Name>
+  rejected power with <reply>", and sets `Okay`. The audit entry gets "power answered <reply>".
+  The accepted answer to a later power on or off, source change or subscribe resolves it. Reads
+  and reconnects leave it open.
+- An error to a `property.get` (a read, or the read again after a rejected power or source
+  command) raises nothing. It sets `Okay`, logs "<Name> rejected the read property.get <property>
+  with <reply>" at Information, and the audit entry gets "property.get <property> answered
+  <reply>" as before.
+- Error -32001 to a `property.get` now sets `Okay` too. `authenticate` refusals, error -32001
+  (`access-permission-<request>`), `unmatched-error` and `unreadable-reply` are otherwise
+  unchanged.
+
+### PjLink
+
+- `ERR1` to `POWR`, `INPT` or `AVMT` used to raise the momentary Minor `err1-<CMD>` issue "<CMD>
+  was rejected as unsupported", escalating after 3, to a set and a query alike. To a set it now
+  raises the ongoing issue `rejected-command:power`, `rejected-command:input` or
+  `rejected-command:mute`, "<Name> rejected power with ERR1". To a query it raises nothing: it
+  sets `Okay` and logs "<Name> rejected the read POWR ? with ERR1" at Information. The command is
+  still polled.
+- `ERR2` used to raise the momentary Minor `err2-<CMD>` issue "<CMD> was sent an out-of-range
+  parameter", escalating after 3. To a set it now raises the ongoing `rejected-command:<command>`
+  issue, "<Name> rejected speaker volume with ERR2", where the command is `power`, `input`, `mute`,
+  `freeze`, `speaker volume` or `microphone volume`. To a query it raises nothing: it sets `Okay`
+  and logs "<Name> rejected the read <CMD> ? with ERR2" at Information.
+- Any answer for the mnemonic, an `OK` or a query's value, used to resolve `err1-<CMD>` and
+  `err2-<CMD>`. Only the `OK` to a later set of the same command resolves
+  `rejected-command:<command>`.
+- For each mnemonic the driver keeps whether the last request sent was a query, and that
+  request's trigger id. These issues and logs carry that trigger id, and the request's audit entry
+  gets `Rejected`, "power answered ERR1" for a set or "<CMD> ? answered ERR2" for a query. A set
+  and a query are told apart by that last request, so a set's error reads as a rejected query
+  when a query of the same mnemonic went out after it: `SetFreeze` sends `FREZ ?` straight after
+  its set, and a poll can follow a set before its reply.
+- `ERR3`, and `ERR4` with its `projector-failure-<CMD>` issue, are unchanged.
+
+### BoseCspSoIP
+
+A NAK used to raise the ongoing `nak:<module>` issue, "The CSP rejected <command> with NAK <code>:
+<meaning>", Major for codes 01 and 02 and Minor for the rest, with no audit outcome. The module's
+next ACK or query reply resolved it.
+
+- A NAK to a set now raises the ongoing issue `rejected-command:set level <name>`, `set mute
+  <name>` or `set <name>` (a level, a mute or a selector, by the name the control was added with),
+  "<Name> rejected set mute Lobby with NAK 01: no module has that name, or the name is a
+  duplicate", Major for every code. The audit entry gets "set mute Lobby answered NAK 01: …". The
+  ACK to a later set of the same command resolves it.
+- NAK 01 to a query raises the ongoing Major `bad-control:<module>` issue, such as
+  `bad-control:Lobby Gain`, "The CSP rejected the read of Lobby Gain (GA"Lobby Gain">1) with NAK
+  01: no module has that name, or the name is a duplicate", and lists the module in Missing
+  Controls. The module's next query reply, or the ACK to a set on it, resolves it.
+- Any other NAK to a query raises nothing. It sets `Okay`, logs "<Name> rejected the read GA"Lobby
+  Gain">1 with NAK 03: the value is out of range" at Information, and the audit entry gets
+  "GA"Lobby Gain">1 answered NAK 03: …".
+- A NAK no longer sets `Okay` before it's matched: its issue is raised first. A NAK with no command
+  waiting still raises the momentary `untracked-nak` issue.
+
+### QsysEcp
+
+`control_read_only` and `core_read_only` used to raise the momentary Minor `read-only-control`
+issue (`QsysEcp.ReadOnlyIssueKey`), "The Core rejected a change to a read-only control: <reply>",
+escalating after 3, which any `cv` resolved. They left communication as it was, with no audit
+outcome.
+
+- A reply that names a control now raises the ongoing `rejected-command:set <control>` issue,
+  "<Name> rejected set <control> with <reply>", and sets `Okay`. The set's audit entry gets "set
+  <control> answered <reply>".
+- The `cv` that answers a later `csp`, `css` or `csv` of that control (`SetLevel`,
+  `SetAudioMute`, `SetValue` or `RecallPreset`) resolves it. A change-group `cv` with no set of
+  that control waiting leaves it open.
+- A reply that names no control raises the momentary `rejected-command` issue "<Name> rejected a
+  control set with <reply>" and sets `Okay`.
+- Sets waiting for their `cv` are forgotten on a change of connection state. An open issue stays.
+
+### QsysQrc
+
+An error reply used to raise the momentary Minor `rejected-request` issue
+(`QsysQrc.RejectedIssueKey`), escalating after 3, which any accepted set resolved: "The Core
+rejected Component.Set on <subject>: <reply>", "The Core rejected the status request: <reply>",
+"The Core rejected <method> on <subject>: <reply>", or "The Core sent an error for no request it
+was sent: <reply>". Every error reply set `Okay` before it was handled, unless the logon was
+failing, and wrote the raw reply as the audit outcome.
+
+- A `Component.Set` error other than 7 or 8 now raises the ongoing issue `rejected-command:set
+  <control>`, or `rejected-command:recall snapshot <name> <n>` for `RecallSnapshot`, "<Name>
+  rejected set Room.gain with <reply>". The audit entry gets "set Room.gain answered <reply>".
+  That command's own accepted set resolves it.
+- An error to `StatusGet`, or to another request such as a change-group request, raises nothing.
+  It sets `Okay`, logs "<Name> rejected the read StatusGet with <reply>" (or "<method> on
+  <subject>") at Information, and the audit entry gets "StatusGet answered <reply>".
+- An error for no request waiting raises the momentary `rejected-command` issue "<Name> rejected a
+  request no longer awaiting a reply with <reply>".
+- Logon errors, error 10, `ChangeGroup.AddComponentControl` errors, error 7 or 8 to
+  `Component.Set`, and `Component.GetComponents` errors are handled as before, with the raw reply as
+  the audit outcome, except while the logon is failing.
+- An error reply no longer sets `Okay` before it's handled: a rejected set raises its issue first.
+  A refused logon raises the `login` issue first. Error 10 to the logon below `MaxLogonAttempts`
+  goes through `RetryLogon`, which logs on again. An error to the logon sets `Okay` only when the
+  logon isn't failing once it has been handled, so a logon refused with an error reply goes to
+  Error without passing through `Okay`.
+- While the logon is failing, an error reply to anything but the logon, other than error 10, used
+  to raise the momentary `rejected-request` issue, or for `ChangeGroup.AddComponentControl` and
+  `Component.Set` errors 7 and 8 the `bad-control:<name>` issue, and a `Component.GetComponents`
+  error recorded the component-list failure. It now raises nothing, records no component-list
+  failure and leaves communication as it is. It logs the Warning "The Core sent an error while the
+  logon is failing: <reply>", and the audit entry gets the raw reply as before. A
+  `Component.GetComponents` request answered this way is asked for again once the logon recovers,
+  while a control name still needs the component list.
+
+### BiampTtp
+
+A `-ERR` used to raise the momentary Minor `error-reply` issue: "The Tesira returned <reply> to
+<command>" for a set, preset recall or subscription, "The Tesira returned an error to <command>:
+<reply>" for a read of a control's level, mute or range, and "The Tesira returned an error:
+<reply>" with no command waiting. None had an audit outcome, and none set `Okay`.
+
+- A `-ERR` to a level, mute or state set, or a preset recall, now raises the ongoing issue
+  `rejected-command:set level Mixer 1` (or the command's), "<Name> rejected set level Mixer 1 with
+  <reply>", and sets `Okay`. The audit entry gets "set level Mixer 1 answered <reply>". The `+OK`
+  to a later set of the same command resolves it.
+- A `-ERR` to a subscription, or to a read of a control's level, mute or range, raises nothing. It
+  sets `Okay`, logs "<Name> rejected the read <command> with <reply>" at Information, and the audit
+  entry gets "<command> answered <reply>". `-ERR ALREADY_SUBSCRIBED` is still logged at Verbose.
+- A `-ERR` with no command waiting raises the momentary `rejected-command` issue "<Name> rejected a
+  command no longer awaiting a reply with <reply>" and sets `Okay`.
+- A `-ERR` to an identity read sets `Okay`, and is otherwise handled as before.
+- A `-ERR` used to go to the oldest command or subscription waiting, whenever one was waiting. It
+  now goes to it only when it was sent before the oldest keep-alive waiting and before any query
+  a set or preset recall interrupted. Otherwise the keep-alive, then the query, gets it, as when no command is
+  waiting.
+
+### ExtronSmp351
+
+An `E` code to record, stop, pause or the chapter marker used to raise the momentary Minor
+`error-reply` issue, "The SMP returned an error: E14 (Not valid for this configuration) to Esc
+Y1RCDR", with the audit outcome "Esc Y1RCDR answered E14 (Not valid for this configuration)".
+
+- It now raises the ongoing issue `rejected-command:record`, `stop`, `pause` or `marker`, "<Name>
+  rejected record with E14 (Not valid for this configuration)", and the audit entry gets "record
+  answered E14 (Not valid for this configuration)". The tagged reply to a later command of the same
+  kind (`RcdrY1`, `RcdrY0`, `RcdrY2` or `RcdrB`) resolves it.
+- That `E` code no longer sets `Okay` before it's matched: the issue is raised first. An `E` code
+  to verbose mode, a poll or a read, or with no command waiting, is unchanged.
+
+### TrippLitePdu
+
+An outlet command answered with an SNMP error status used to raise the momentary Minor
+`unacknowledged-command` issue, "The power on command for outlet Load 1 was answered with error
+status NoAccess (6), index 1", with no audit outcome.
+
+- It now raises the ongoing issue `rejected-command:power outlet 1.1` (or `cycle outlet 1.1`),
+  "<Name> rejected power outlet 1.1 with error status NoAccess (6), index 1", and sets `Okay`. The
+  audit entry gets "power outlet 1.1 answered error status NoAccess (6), index 1". The target is
+  `outlet <device index>.<outlet number>`, the index the command's OID writes. A later power on or
+  off (or cycle) of that outlet that the unit accepts resolves it.
+- An outlet command with no reply still raises the momentary `unacknowledged-command` issue, "The
+  power on command for outlet Load 1 was not acknowledged".
+
+### ThorRf11IqPdu
+
+A command the RF11iQ answered with an HTTP error, or with a reply other than `Success!`, used to
+raise the momentary Minor `unacknowledged-command` issue, "The power on command for outlet Output 6
+was not acknowledged: HTTP 403" or "…: the reply was 'Error'", with no audit outcome.
+
+- A 2xx answer with a reply other than `Success!` now raises the ongoing issue
+  `rejected-command:power Output 6` (or `buzzer circuit <n>`, or `silence buzzer`), "<Name>
+  rejected power Output 6 with 'Error'", and sets `Okay`. The audit entry gets "power Output 6
+  answered 'Error'". The `Success!` reply to a later command with the same action and target
+  resolves it. A reboot's off and on are both `power`.
+- An HTTP error status still raises the momentary `unacknowledged-command` issue, "The power on
+  command for outlet Output 6 was not acknowledged: HTTP 403", and doesn't set `Okay`.
+- A command with no reply still raises the momentary `unacknowledged-command` issue, "The power on
+  command for outlet Output 6 was not acknowledged: no response".
+
+### MagewellDirectorPlus
+
+A command the Director answered with a non-2xx status used to raise the momentary Minor
+`command-refused` issue, "The Director refused /V1.0/stream/actionById?id=1789241795392&start=true:
+HTTP 403", with no audit outcome.
+
+- It now raises the ongoing issue `rejected-command:<command>`, such as `rejected-command:stream
+  1789241795392`, "<Name> rejected stream 1789241795392 with HTTP 403", and sets `Okay`. The audit
+  entry gets "stream 1789241795392 answered HTTP 403". The commands are in [the other drivers'
+  actions](#the-other-drivers-actions).
+- A 2xx answer to a later command with the same action and target resolves it.
+
+## A rejected read sets Okay
+
+On the drivers above, a rejected read or poll that goes through `ReportReadRejected` raises no
+rejection issue and sets `Okay`. These
+drivers also set `Okay` on these replies:
+
+- `QsysEcp`: `bad_id`, `bad_command`, `bad_change_group_handle` and `too_many_change_groups`. A
+  `bad_id` opens the Major `bad-control:<name>` issue, so after one the Core shows `Degraded` until
+  that control reports a value, where it used to keep its previous state. `too_many_change_groups`
+  opens the Major `change-groups` issue, so the Core shows `Degraded` while it's open.
+- `CecDisplay`: a Feature Abort for the power poll (Give Device Power Status, 0x8F). It's still
+  logged at Debug and raises nothing.
+
+## BlustreamAmf41W and CasambiNetwork are unchanged
+
+- `BlustreamAmf41W` still raises the momentary `rejected-command` issue "The switcher rejected a
+  command with <reply>" for every `[FAIL]`. The *AMF41W API Document* RevA1 (`AMF41W API Document
+  RevA1 2306202i.pdf`, pp.6–9) documents no reply to a command, and Blustream's control guides
+  (`Controlling Blustream Products via TCP_IP.pdf` p.11, `Controlling Blustream Products via
+  RS232.pdf` pp.6 and 8) show `[SUCCESS]` only for a matrix `OUTxxON`, without saying each command
+  gets one reply, in order. So a `[FAIL]` isn't matched to a command.
+- `CasambiNetwork` still raises the momentary `rejected-command` issue, with the reply and the last
+  message sent, for `invalidValueType` or `invalidData`, and leaves communication as it is: Casambi's
+  cloud sends those replies over the wire, not the gateway, and `Okay` waits for a gateway to be seen.
 
 ## Custom drivers
 

@@ -52,6 +52,8 @@ public class ThorRf11IqOutlet : Outlet
 public class ThorRf11IqPdu : Pdu
 {
     public const string DefaultUser = "admin";
+    public const string BuzzerAction = "buzzer";
+    public const string SilenceBuzzerAction = "silence buzzer";
     public const int OutletCount = 8;
     public const int IecOutletChannel = 8;
     public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(5);
@@ -78,7 +80,7 @@ public class ThorRf11IqPdu : Pdu
     private readonly TimeProvider _timeProvider;
     private int _missedFirmwareReplies;
     private readonly object _lock = new();
-    private readonly AsyncLocal<TaskCompletionSource<string?>?> _sendingCommand = new();
+    private readonly AsyncLocal<TaskCompletionSource<CommandReply>?> _sendingCommand = new();
     private readonly Dictionary<int, ChannelState> _channels = new();
     private long _pollDispatched;
     private volatile bool _statusReceived;
@@ -196,16 +198,8 @@ public class ThorRf11IqPdu : Pdu
 
     private void CompleteCommand(HttpResponseMessage response)
     {
-        string? failure = null;
-        if (!response.IsSuccessStatusCode)
-            failure = $"HTTP {(int)response.StatusCode}";
-        else
-        {
-            var body = ReadBody(response) ?? string.Empty;
-            if (!body.StartsWith(CommandAcknowledgement))
-                failure = $"the reply was '{body.Trim()}'";
-        }
-        _sendingCommand.Value?.TrySetResult(failure);
+        var body = response.IsSuccessStatusCode ? ReadBody(response) ?? string.Empty : string.Empty;
+        _sendingCommand.Value?.TrySetResult(new CommandReply(response.IsSuccessStatusCode, (int)response.StatusCode, body));
     }
 
     private void HandleStatusResponse(HttpResponseMessage response)
@@ -386,11 +380,12 @@ public class ThorRf11IqPdu : Pdu
                 LogWarning("Ignoring the buzzer command, circuit {Circuit} does not exist", circuit);
             return;
         }
-        _ = SendCommandAsync($"b{circuit}", enabled ? "1" : "0",
+        _ = SendCommandAsync($"b{circuit}", enabled ? "1" : "0", new ControlCommand(BuzzerAction, $"circuit {circuit}"),
             $"buzzer {(enabled ? "enable" : "disable")} command for circuit {circuit}", () => { });
     }
 
-    public void SilenceBuzzer() => _ = SendCommandAsync("bz", "0", "buzzer silence command", () => { });
+    public void SilenceBuzzer() =>
+        _ = SendCommandAsync("bz", "0", new ControlCommand(SilenceBuzzerAction), "buzzer silence command", () => { });
 
     /// <summary>
     /// Sends an outlet command. An explicit command cancels any reboot in progress on the channel
@@ -412,7 +407,7 @@ public class ThorRf11IqPdu : Pdu
     {
         lock (_lock)
             _channels[outlet.Channel].LastCommand = Stopwatch.GetTimestamp();
-        return SendCommandAsync($"p{outlet.Channel}", on ? "1" : "0",
+        return SendCommandAsync($"p{outlet.Channel}", on ? "1" : "0", new ControlCommand(PowerAction, outlet.Name),
             $"{(on ? "power on" : "power off")} command for outlet {outlet.Name}",
             () => outlet.OverridePowerState(acknowledgedState));
     }
@@ -457,21 +452,35 @@ public class ThorRf11IqPdu : Pdu
         }
     }
 
-    private async Task<bool> SendCommandAsync(string parameter, string value, string description, Action onAcknowledged)
+    private async Task<bool> SendCommandAsync(string parameter, string value, ControlCommand control, string description,
+        Action onAcknowledged)
     {
-        var reply = new TaskCompletionSource<string?>();
+        var reply = new TaskCompletionSource<CommandReply>();
         _sendingCommand.Value = reply;
         await _restClient.Get(new Uri($"{CommandPath}?param={parameter}&value={value}", UriKind.Relative));
-        var failure = reply.Task.IsCompleted ? reply.Task.Result : "no response";
 
-        if (failure != null)
+        if (!reply.Task.IsCompleted)
         {
-            RaiseMomentaryIssue($"The {description} was not acknowledged: {failure}", key: CommandIssueKey);
+            RaiseMomentaryIssue($"The {description} was not acknowledged: no response", key: CommandIssueKey);
+            return false;
+        }
+        var answer = reply.Task.Result;
+        if (!answer.IsSuccessStatusCode)
+        {
+            RaiseMomentaryIssue($"The {description} was not acknowledged: HTTP {answer.Status}", key: CommandIssueKey);
+            return false;
+        }
+        if (!answer.Body.StartsWith(CommandAcknowledgement))
+        {
+            ReportCommandRejected(Trigger.Id, control, $"'{answer.Body.Trim()}'");
             return false;
         }
         ResolveIssue(CommandIssueKey);
+        ReportCommandAccepted(control);
         AddEvent(EventType.Power, $"Sent the {description}");
         onAcknowledged();
         return true;
     }
+
+    private sealed record CommandReply(bool IsSuccessStatusCode, int Status, string Body);
 }

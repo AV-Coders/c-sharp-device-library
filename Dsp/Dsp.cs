@@ -7,6 +7,7 @@ public delegate void StringValueHandler(string value);
 public abstract class Dsp : DeviceBase
 {
     public const string BadControlIssuePrefix = "bad-control:";
+    public const string SetAction = "set";
     internal const string MissingControlsLabel = "Missing Controls";
     private protected const string LevelControlType = "level";
     private protected const string MuteControlType = "mute";

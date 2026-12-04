@@ -265,15 +265,65 @@ public class GlobalCacheContactClosureTest
     }
 
     [Fact]
-    public void ARejection_RaisesAMinorMomentaryIssue_NamingTheCommandAndTheRawReply()
+    public void ARejection_RaisesOneMajorIssueForThatRelay_NamingTheRawReply_AndShowsDegraded()
     {
         _closure.Close(4);
+        _client.Receive(BadConnector);
+        _closure.Close(4);
+        _client.Receive(BadConnector);
+
+        var issue = Assert.Single(_closure.GetIssues());
+        Assert.Equal(("rejected-command:set relay 1:4", IssueStatus.Ongoing, IssueSeverity.Major, "Closure rejected set relay 1:4 with ERR_1:4,003"),
+            (issue.Key, issue.Status, issue.Severity, issue.Message));
+        Assert.Equal(CommunicationState.Degraded, _closure.CommunicationState);
+    }
+
+    [Fact]
+    public void AnAcceptedSetOfAnotherRelay_LeavesTheRejectionOpen()
+    {
+        _closure.Close(4);
+        _client.Receive(BadConnector);
+
+        _closure.Close(1);
+        _client.Receive(Relay1Closed);
+
+        Assert.Equal("rejected-command:set relay 1:4", Assert.Single(_closure.GetOngoingIssues()).Key);
+    }
+
+    [Fact]
+    public void AnAcceptedSetOfTheSameRelay_ResolvesTheRejection()
+    {
+        _closure.Open(1);
+        _client.Receive(UnknownCommand);
+
+        _closure.Close(1);
+        _client.Receive(Relay1Closed);
+
+        Assert.Empty(_closure.GetOngoingIssues());
+        Assert.Equal(CommunicationState.Okay, _closure.CommunicationState);
+    }
+
+    [Fact]
+    public void AStateReplyToARead_LeavesTheRejectionOpen()
+    {
+        _closure.Open(1);
+        _client.Receive(UnknownCommand);
+
+        _client.SetState(ConnectionState.Connected);
+        _client.Receive(Relay1Closed);
+
+        Assert.Equal("rejected-command:set relay 1:1", Assert.Single(_closure.GetOngoingIssues()).Key);
+    }
+
+    [Fact]
+    public void ARejectedRead_RaisesNothingAndSetsOkay()
+    {
+        _client.SetState(ConnectionState.Connected);
 
         _client.Receive(BadConnector);
 
-        var issue = IssueFor(GlobalCacheContactClosure.RejectedCommandIssueKey);
-        Assert.Equal((IssueStatus.Momentary, IssueSeverity.Minor), (issue?.Status, issue?.Severity));
-        Assert.Equal("The Global Cache rejected setstate,1:4,1 with ERR_1:4,003", issue?.Message);
+        Assert.Empty(_closure.GetIssues());
+        Assert.Equal(CommunicationState.Okay, _closure.CommunicationState);
     }
 
     [Fact]
@@ -288,7 +338,7 @@ public class GlobalCacheContactClosureTest
         _client.Receive(BadConnector);
 
         var outcome = Assert.Single(Assert.Single(Audit.GetEntries(), entry => entry.Target == target).Outcomes);
-        Assert.Equal((AuditOutcomeKind.Rejected, "Closure", "setstate,1:4,1 answered ERR_1:4,003"), (outcome.Kind, outcome.Source, outcome.Detail));
+        Assert.Equal((AuditOutcomeKind.Rejected, "Closure", "set relay 1:4 answered ERR_1:4,003"), (outcome.Kind, outcome.Source, outcome.Detail));
     }
 
     [Fact]
@@ -313,7 +363,7 @@ public class GlobalCacheContactClosureTest
 
         _client.Receive(UnknownCommand);
 
-        Assert.Equal("The Global Cache rejected setstate,1:1,0 with unknowncommand, 001", IssueFor(GlobalCacheContactClosure.RejectedCommandIssueKey)?.Message);
+        Assert.Equal("Closure rejected set relay 1:1 with unknowncommand, 001", IssueFor("rejected-command:set relay 1:1")?.Message);
     }
 
     [Fact]
@@ -325,7 +375,7 @@ public class GlobalCacheContactClosureTest
 
         _client.Receive(BadConnector);
 
-        var rejection = Assert.Single(_closure.Events, recorded => recorded.Info.StartsWith("The Global Cache rejected"));
+        var rejection = Assert.Single(_closure.Events, recorded => recorded.Info.StartsWith("Closure rejected"));
         Assert.Equal(press, rejection.Context[LogBase.TriggerIdProperty]);
     }
 

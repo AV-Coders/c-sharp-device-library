@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Web;
 using AVCoders.Core;
 
 namespace AVCoders.MediaPlayer;
@@ -29,6 +30,8 @@ public class MagewellDirectorAudioChannel : VolumeControl
     private const int MaxDb = 10;
     private const double PercentPerDb = 100.0 / (MaxDb - MinDb);
 
+    internal const string SetStatePath = "/V1.0/volume/setState";
+    internal const string SetVolumePath = "/V1.0/volume/setVolume";
     public readonly int AudioType;
     public event EventHandler<MagewellAudioState>? AudioStateChanged;
 
@@ -78,7 +81,7 @@ public class MagewellDirectorAudioChannel : VolumeControl
 
     public void SetAudioState(MagewellAudioState state)
     {
-        _ = _restClient.Get(new Uri($"/V1.0/volume/setState?type={AudioType}&state={(int)state}", UriKind.Relative));
+        _ = _restClient.Get(new Uri($"{SetStatePath}?type={AudioType}&state={(int)state}", UriKind.Relative));
         AudioState = state;
     }
 
@@ -99,7 +102,7 @@ public class MagewellDirectorAudioChannel : VolumeControl
     private void SendLevel(int levelDb)
     {
         var clampedDb = Math.Clamp(levelDb, MinDb, MaxDb);
-        _ = _restClient.Get(new Uri($"/V1.0/volume/setVolume?type={AudioType}&volume={clampedDb}", UriKind.Relative));
+        _ = _restClient.Get(new Uri($"{SetVolumePath}?type={AudioType}&volume={clampedDb}", UriKind.Relative));
         Volume = PercentFromDb(clampedDb);
     }
 
@@ -109,6 +112,13 @@ public class MagewellDirectorAudioChannel : VolumeControl
 public class MagewellDirectorPlus : Recorder
 {
     public const ushort DefaultPort = 80;
+    public const string SwitchSceneAction = "switch scene";
+    public const string TakePreviewAction = "take preview";
+    public const string QuickSwitchAction = "quick switch";
+    public const string FadeToBlackAction = "fade to black";
+    public const string FreezeAction = "freeze";
+    public const string StreamAction = "stream";
+    public const string StopAllStreamsAction = "stop all streams";
     public static readonly TimeSpan RecordingSpaceThreshold = TimeSpan.FromHours(1);
 
     private const string StateMachinePath = "/mwapi/statemachine";
@@ -117,6 +127,19 @@ public class MagewellDirectorPlus : Recorder
     private const string MixerPath = "/V1.0/volume/getConfig";
     private const string SceneListPath = "/V1.0/scene/getSceneList";
     private const string StreamListPath = "/V1.0/stream/getStreamServersList";
+    private const string SwitchScenePath = "/V1.0/scene/switchByUUID";
+    private const string PreviewToProgramPath = "/V1.0/scene/previewToPGM";
+    private const string QuickSwitchPath = "/V1.0/scene/setQuickSwitch";
+    private const string FadeToBlackOnPath = "/V1.0/scene/toggleOnFTB";
+    private const string FadeToBlackOffPath = "/V1.0/scene/toggleOffFTB";
+    private const string FreezePath = "/V1.0/scene/freeze";
+    private const string UnfreezePath = "/V1.0/scene/unfreeze";
+    private const string StreamActionPath = "/V1.0/stream/actionById";
+    private const string StopAllStreamsPath = "/V1.0/stream/stopAll";
+    private const string RecordStartPath = "/V1.0/record/start";
+    private const string RecordStopPath = "/V1.0/record/stop";
+    private const string StreamIdParameter = "id";
+    private const string AudioTypeParameter = "type";
     private const string JsonContentType = "application/json";
     private const string EmptyRequest = "{}";
     private const int GetterSuccess = 0;
@@ -136,7 +159,6 @@ public class MagewellDirectorPlus : Recorder
     private const int BgmAudioType = 0x0603;
 
     private const string PollIssueKey = "unanswered-poll";
-    private const string CommandIssueKey = "command-refused";
     private const string RecordingStateIssueKey = "recording-state";
     private const string RecordingErrorIssueKey = "recording-error";
     private const string RecordingSpaceIssueKey = "recording-space";
@@ -161,6 +183,22 @@ public class MagewellDirectorPlus : Recorder
     private static readonly Uri MixerUri = new(MixerPath, UriKind.Relative);
     private static readonly Uri SceneListUri = new(SceneListPath, UriKind.Relative);
     private static readonly Uri StreamListUri = new(StreamListPath, UriKind.Relative);
+    private static readonly Dictionary<string, string> CommandActions = new()
+    {
+        { RecordStartPath, RecordAction },
+        { RecordStopPath, StopAction },
+        { SwitchScenePath, SwitchSceneAction },
+        { PreviewToProgramPath, TakePreviewAction },
+        { QuickSwitchPath, QuickSwitchAction },
+        { FadeToBlackOnPath, FadeToBlackAction },
+        { FadeToBlackOffPath, FadeToBlackAction },
+        { FreezePath, FreezeAction },
+        { UnfreezePath, FreezeAction },
+        { StreamActionPath, StreamAction },
+        { StopAllStreamsPath, StopAllStreamsAction },
+        { MagewellDirectorAudioChannel.SetVolumePath, VolumeAction },
+        { MagewellDirectorAudioChannel.SetStatePath, MuteAction }
+    };
 
     public readonly MagewellDirectorAudioChannel ProgramAudio;
     public readonly MagewellDirectorAudioChannel MonitorAudio;
@@ -349,27 +387,27 @@ public class MagewellDirectorPlus : Recorder
     }
 
     public void SwitchScene(string sceneUuid, MagewellSwitchEffect effect) =>
-        SendCommand($"/V1.0/scene/switchByUUID?uuid={Uri.EscapeDataString(sceneUuid)}&switchEffect={(int)effect}");
+        SendCommand($"{SwitchScenePath}?uuid={Uri.EscapeDataString(sceneUuid)}&switchEffect={(int)effect}");
 
     public void TakePreview(MagewellSwitchEffect effect) =>
-        SendCommand($"/V1.0/scene/previewToPGM?switchEffect={(int)effect}");
+        SendCommand($"{PreviewToProgramPath}?switchEffect={(int)effect}");
 
     public void SetQuickSwitch(bool on) =>
-        SendCommand($"/V1.0/scene/setQuickSwitch?state={(on ? "On" : "Off")}");
+        SendCommand($"{QuickSwitchPath}?state={(on ? "On" : "Off")}");
 
     public void SetFadeToBlack(bool on) =>
-        SendCommand(on ? "/V1.0/scene/toggleOnFTB" : "/V1.0/scene/toggleOffFTB");
+        SendCommand(on ? FadeToBlackOnPath : FadeToBlackOffPath);
 
     public void SetFreeze(bool on) =>
-        SendCommand(on ? "/V1.0/scene/freeze" : "/V1.0/scene/unfreeze");
+        SendCommand(on ? FreezePath : UnfreezePath);
 
     public void StartStream(long destinationId) =>
-        SendCommand($"/V1.0/stream/actionById?id={destinationId}&start=true");
+        SendCommand($"{StreamActionPath}?{StreamIdParameter}={destinationId}&start=true");
 
     public void StopStream(long destinationId) =>
-        SendCommand($"/V1.0/stream/actionById?id={destinationId}&start=false");
+        SendCommand($"{StreamActionPath}?{StreamIdParameter}={destinationId}&start=false");
 
-    public void StopAllStreams() => SendCommand("/V1.0/stream/stopAll");
+    public void StopAllStreams() => SendCommand(StopAllStreamsPath);
 
     public override void PowerOn() { }
 
@@ -381,9 +419,9 @@ public class MagewellDirectorPlus : Recorder
             LogWarning("The Director Plus can't add a marker");
     }
 
-    protected override void DoRecord() => SendCommand("/V1.0/record/start");
+    protected override void DoRecord() => SendCommand(RecordStartPath);
 
-    protected override void DoStop() => SendCommand("/V1.0/record/stop");
+    protected override void DoStop() => SendCommand(RecordStopPath);
 
     protected override void DoPause()
     {
@@ -488,12 +526,27 @@ public class MagewellDirectorPlus : Recorder
 
     private void HandleCommandReply(HttpResponseMessage response)
     {
+        var command = CommandFor(response.RequestMessage!.RequestUri!);
         if (response.IsSuccessStatusCode)
-            return;
-        RaiseMomentaryIssue(
-            $"The Director refused {response.RequestMessage!.RequestUri!.PathAndQuery}: HTTP {(int)response.StatusCode}",
-            CommandIssueKey);
+            ReportCommandAccepted(command);
+        else
+            ReportCommandRejected(Trigger.Id, command, $"HTTP {(int)response.StatusCode}");
     }
+
+    private ControlCommand CommandFor(Uri request)
+    {
+        var action = CommandActions[request.AbsolutePath];
+        var query = HttpUtility.ParseQueryString(request.Query);
+        return action switch
+        {
+            StreamAction => new ControlCommand(action, query[StreamIdParameter]!),
+            VolumeAction or MuteAction => new ControlCommand(action, AudioChannelName(query[AudioTypeParameter])),
+            _ => new ControlCommand(action)
+        };
+    }
+
+    private string AudioChannelName(string? audioType) =>
+        AudioChannels.First(channel => channel.AudioType.ToString(CultureInfo.InvariantCulture) == audioType).Name;
 
     private void HandleStateMachine(HttpResponseMessage response)
     {

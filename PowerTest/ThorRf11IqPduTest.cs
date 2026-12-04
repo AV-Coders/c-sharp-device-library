@@ -367,7 +367,7 @@ public class ThorRf11IqPduTest
     }
 
     [Fact]
-    public async Task PowerOn_WithARejectedCommand_DoesNotChangeTheState()
+    public async Task PowerOn_WithARejectedCommand_RaisesOneMajorIssueForThatCommandAndDoesNotChangeTheState()
     {
         var pdu = await CreatePolledPdu();
         var outlet = Outlet(pdu, 6);
@@ -375,14 +375,17 @@ public class ThorRf11IqPduTest
 
         outlet.PowerOn();
 
-        await PollUntil(() => pdu.GetIssues().Any(issue => issue.Key == "unacknowledged-command"),
+        await PollUntil(() => pdu.GetOngoingIssues().Any(issue => issue.Key == "rejected-command:power Output 6"),
             "The rejected command was never recorded");
         Assert.Equal(PowerState.Off, outlet.PowerState);
-        Assert.Contains(pdu.GetIssues(), issue => issue.Message.Contains("'Error'"));
+        var issue = Assert.Single(pdu.GetOngoingIssues());
+        Assert.Equal(IssueSeverity.Major, issue.Severity);
+        Assert.Equal("Test PDU rejected power Output 6 with 'Error'", issue.Message);
+        Assert.DoesNotContain(pdu.GetIssues(), issue => issue.Key == "unacknowledged-command");
     }
 
     [Fact]
-    public async Task PowerOn_WithAnHttpError_DoesNotDisturbTheCommunicationState()
+    public async Task PowerOn_WithAnHttpError_RaisesTheUnacknowledgedCommandIssueWithTheStatusAndNoCommunicationError()
     {
         var pdu = await CreatePolledPdu();
         var outlet = Outlet(pdu, 6);
@@ -393,9 +396,52 @@ public class ThorRf11IqPduTest
         await PollUntil(() => pdu.GetIssues().Any(issue => issue.Key == "unacknowledged-command"),
             "The failed command was never recorded");
         Assert.Equal(PowerState.Off, outlet.PowerState);
-        Assert.Contains(pdu.GetIssues(), issue => issue.Message.Contains("HTTP 403"));
-        Assert.Equal(CommunicationState.Okay, pdu.CommunicationState);
+        var issue = Assert.Single(pdu.GetIssues(), issue => issue.Key == "unacknowledged-command");
+        Assert.Equal("The power on command for outlet Output 6 was not acknowledged: HTTP 403", issue.Message);
+        Assert.Equal(IssueStatus.Momentary, issue.Status);
         Assert.Empty(pdu.GetOngoingIssues());
+        Assert.Equal(CommunicationState.Okay, pdu.CommunicationState);
+    }
+
+    [Fact]
+    public async Task ARejectedCommand_StaysOpenWhenAnotherCommandIsAccepted()
+    {
+        var pdu = await CreatePolledPdu();
+        Respond(CommandPath(6, true), "Error");
+        Outlet(pdu, 6).PowerOn();
+        await PollUntil(() => pdu.GetOngoingIssues().Any(), "The rejected command was never recorded");
+
+        Outlet(pdu, 5).PowerOff();
+        pdu.SilenceBuzzer();
+        await PollUntil(() => pdu.Events.Count(e => e.Info.StartsWith("Sent the")) == 2, "The other commands were never acknowledged");
+
+        Assert.Equal("rejected-command:power Output 6", Assert.Single(pdu.GetOngoingIssues()).Key);
+    }
+
+    [Fact]
+    public async Task ARejectedCommand_ResolvesWhenTheSameCommandIsAccepted()
+    {
+        var pdu = await CreatePolledPdu();
+        Respond(CommandPath(6, true), "Error");
+        Outlet(pdu, 6).PowerOn();
+        await PollUntil(() => pdu.GetOngoingIssues().Any(), "The rejected command was never recorded");
+
+        Outlet(pdu, 6).PowerOff();
+
+        await PollUntil(() => !pdu.GetOngoingIssues().Any(), "The accepted command never resolved the issue");
+        Assert.Equal(CommunicationState.Okay, pdu.CommunicationState);
+    }
+
+    [Fact]
+    public async Task ARejectedBuzzerCommand_IsKeyedByTheCircuit()
+    {
+        var pdu = await CreatePolledPdu();
+        RespondToCommands("Error");
+
+        pdu.SetBuzzerEnabled(2, false);
+
+        await PollUntil(() => pdu.GetOngoingIssues().Any(issue => issue.Key == "rejected-command:buzzer circuit 2"),
+            "The rejected buzzer command was never recorded");
     }
 
     [Fact]

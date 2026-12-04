@@ -48,6 +48,7 @@ public class TrippLiteOutlet : Outlet
 
 public class TrippLitePdu : Pdu
 {
+    public const string CycleAction = "cycle";
     public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(10);
 
     public StringHandler? ModelHandlers;
@@ -271,26 +272,26 @@ public class TrippLitePdu : Pdu
 
     public void PowerOn(TrippLiteOutlet outlet)
     {
-        if (SendOutletCommand(outlet, CommandOn, "power on"))
+        if (SendOutletCommand(outlet, CommandOn, "power on", PowerAction))
             outlet.OverridePowerState(PowerState.On);
     }
 
     public void PowerOff(TrippLiteOutlet outlet)
     {
-        if (SendOutletCommand(outlet, CommandOff, "power off"))
+        if (SendOutletCommand(outlet, CommandOff, "power off", PowerAction))
             outlet.OverridePowerState(PowerState.Off);
     }
 
     public void Cycle(TrippLiteOutlet outlet)
     {
-        if (SendOutletCommand(outlet, CommandCycle, "cycle"))
+        if (SendOutletCommand(outlet, CommandCycle, "cycle", CycleAction))
             outlet.OverridePowerState(PowerState.Rebooting);
     }
 
     private List<TrippLiteOutlet> ControllableOutlets() =>
         Outlets.OfType<TrippLiteOutlet>().Where(outlet => outlet.Controllable).ToList();
 
-    private bool SendOutletCommand(TrippLiteOutlet outlet, int command, string description)
+    private bool SendOutletCommand(TrippLiteOutlet outlet, int command, string description, string action)
     {
         if (!outlet.Controllable)
         {
@@ -307,14 +308,21 @@ public class TrippLitePdu : Pdu
                     description, outlet.Name, outlet.DeviceIndex);
             return false;
         }
+        var control = new ControlCommand(action, $"outlet {outlet.DeviceIndex}.{outlet.OutletNumber}");
         var response = _client.Set(
             $"{device.Root}.3.3.1.1.6.{outlet.DeviceIndex}.{outlet.OutletNumber}", command);
+        if (response.ErrorStatus != ErrorCode.NoError)
+        {
+            ReportCommandRejected(Trigger.Id, control, response.ErrorText);
+            return false;
+        }
         if (response.Variables.Count == 0)
         {
-            RaiseMomentaryIssue($"The {description} command for outlet {outlet.Name} {Failure(response, NotAcknowledged)}",
+            RaiseMomentaryIssue($"The {description} command for outlet {outlet.Name} {NotAcknowledged}",
                 key: CommandIssueKey);
             return false;
         }
+        ReportCommandAccepted(control);
         AddEvent(EventType.Power, $"Sent the {description} command to outlet {outlet.Name}");
         return true;
     }

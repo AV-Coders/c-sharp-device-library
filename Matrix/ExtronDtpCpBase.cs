@@ -10,6 +10,7 @@ namespace AVCoders.Matrix;
 public abstract class ExtronDtpCpBase : ExtronSisMatrix
 {
     public static readonly ushort DefaultPort = 22023;
+    public const string SyncTimeoutAction = "sync timeout";
     public static readonly SerialSpec DefaultSerialSpec =
         new (SerialBaud.Rate9600, SerialParity.None, SerialDataBits.DataBits8, SerialStopBits.Bits1, SerialProtocol.Rs232);
     protected const string EscapeHeader = "\x1b";

@@ -5,6 +5,8 @@ namespace AVCoders.Matrix;
 
 public abstract partial class ExtronSisMatrix : VideoMatrix
 {
+    public const string RouteAction = "route";
+    public const string SetSettingAction = "set";
     private const int MaxMissedReplies = 3;
     private static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(5);
     private protected readonly TimeProvider TimeProvider;
@@ -66,9 +68,17 @@ public abstract partial class ExtronSisMatrix : VideoMatrix
 
     private protected IDisposable TakeReply(string line)
     {
-        CommunicationState = CommunicationState.Okay;
+        if (!IsError(line))
+            CommunicationState = CommunicationState.Okay;
         var tie = ExtronSisTie.Parse(line);
-        return Trigger.Resume(_sent.TakeReply(command => command.IsAnsweredBy(line, tie))?.TriggerId);
+        var sent = _sent.TakeReply(command => command.IsAnsweredBy(line, tie));
+        if (sent?.Command.Control is { } control)
+        {
+            using (Trigger.Resume(sent.TriggerId))
+            using (PushProperties())
+                ReportCommandAccepted(control);
+        }
+        return Trigger.Resume(sent?.TriggerId);
     }
 
     private protected void Read(ExtronSisQuery[] queries)
@@ -119,7 +129,15 @@ public abstract partial class ExtronSisMatrix : VideoMatrix
     {
         if (_sent.TakeError() is not { } rejected)
         {
+            CommunicationState = CommunicationState.Okay;
             LogWarning("The switcher sent {Error} with no command awaiting a reply", error);
+            return;
+        }
+        if (rejected.Command.Control is { } control)
+        {
+            using (Trigger.Resume(rejected.TriggerId))
+            using (PushProperties())
+                ReportCommandRejected(rejected.TriggerId, control, error);
             return;
         }
         using (Trigger.Resume(rejected.TriggerId))
@@ -127,9 +145,10 @@ public abstract partial class ExtronSisMatrix : VideoMatrix
         {
             if (rejected.Command.Query is not { } query)
             {
-                ReportRejected(rejected, error);
+                HandleReadRejection(rejected, error);
                 return;
             }
+            CommunicationState = CommunicationState.Okay;
             Audit.RecordOutcome(rejected.TriggerId, AuditOutcomeKind.Rejected, Name, $"{rejected.Command.Name} answered {error}");
             if (ExtronSis.MeansNotSupported(error))
                 ShowNotSupported(query, error);
@@ -138,8 +157,8 @@ public abstract partial class ExtronSisMatrix : VideoMatrix
         }
     }
 
-    private protected virtual void ReportRejected(SentCommand<ExtronSisCommand> rejected, string error) =>
-        ReportRejected(rejected.TriggerId, "The switcher", rejected.Command.Name, error);
+    private protected virtual void HandleReadRejection(SentCommand<ExtronSisCommand> rejected, string error) =>
+        ReportReadRejected(rejected.TriggerId, rejected.Command.Name, error);
 
     private void ShowNotSupported(ExtronSisQuery query, string error)
     {

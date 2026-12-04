@@ -38,6 +38,7 @@ public class QsysEcpTest
     private const string BlankControlName = "";
     private const string BlankBadControlKey = "bad-control:";
     private const string ShownBlankControlName = "\"\"";
+    private const string InventedReadOnlyReplyNamingNoControl = "control_read_only\r\n";
     private const string TipstaffMute = "master_tipstaff_mute";
     private const string AssociateMute = "master_associate_mute";
     private const string BlankNameBadIds =
@@ -315,6 +316,32 @@ public class QsysEcpTest
         Assert.DoesNotContain(_dsp.GetOngoingIssues(), i => i.Key == CommunicationIssueKey);
     }
 
+    [Theory]
+    [InlineData("bad_command \"CG\"")]
+    [InlineData("bad_change_group_handle 2")]
+    public void HandleResponse_GivenARejectedRead_SetsOkay(string reply)
+    {
+        _mockClient.Object.ResponseHandlers!.Invoke(reply);
+
+        Assert.Equal(CommunicationState.Okay, _dsp.CommunicationState);
+    }
+
+    [Fact]
+    public void HandleResponse_GivenABadId_ShowsDegradedForTheBadControl()
+    {
+        _mockClient.Object.ResponseHandlers!.Invoke("bad_id \"Zone33BGMMute\"");
+
+        Assert.Equal(CommunicationState.Degraded, _dsp.CommunicationState);
+    }
+
+    [Fact]
+    public void HandleResponse_GivenTooManyChangeGroups_ShowsDegraded()
+    {
+        _mockClient.Object.ResponseHandlers!.Invoke("too_many_change_groups\r\n");
+
+        Assert.Equal(CommunicationState.Degraded, _dsp.CommunicationState);
+    }
+
     [Fact]
     public void HandleResponse_GivenBadIds_ListsTheMissingControlsUntilEachResponds()
     {
@@ -478,8 +505,6 @@ public class QsysEcpTest
 
     [Theory]
     [InlineData("bad_command \"CG\"", QsysEcp.BadCommandIssueKey, IssueSeverity.Minor)]
-    [InlineData("control_read_only \"Gain\"", QsysEcp.ReadOnlyIssueKey, IssueSeverity.Minor)]
-    [InlineData("core_read_only \"Gain\"", QsysEcp.ReadOnlyIssueKey, IssueSeverity.Minor)]
     [InlineData("bad_change_group_handle 2", QsysEcp.BadChangeGroupIssueKey, IssueSeverity.Minor)]
     [InlineData("rc", QsysEcp.ConnectionClosedIssueKey, IssueSeverity.Major)]
     public void HandleResponse_GivenAnIncidentReply_RaisesAMomentaryIssueWithTheRawLine(string reply, string key, IssueSeverity severity)
@@ -546,7 +571,6 @@ public class QsysEcpTest
 
     [Theory]
     [InlineData("bad_command \"CG\"", QsysEcp.BadCommandIssueKey)]
-    [InlineData("control_read_only \"Gain\"", QsysEcp.ReadOnlyIssueKey)]
     public void HandleResponse_GivenARejectionThreeTimesInARow_EscalatesUntilAControlValueArrives(string reply, string key)
     {
         _mockClient.Object.ResponseHandlers!.Invoke($"{reply}\r\n{reply}\r\n{reply}\r\n");
@@ -561,7 +585,6 @@ public class QsysEcpTest
 
     [Theory]
     [InlineData("bad_command \"CG\"", QsysEcp.BadCommandIssueKey)]
-    [InlineData("control_read_only \"Gain\"", QsysEcp.ReadOnlyIssueKey)]
     public void HandleResponse_GivenAControlValueBetweenRejections_DoesNotEscalate(string reply, string key)
     {
         _mockClient.Object.ResponseHandlers!.Invoke($"{reply}\r\n{reply}\r\n");
@@ -569,6 +592,57 @@ public class QsysEcpTest
         _mockClient.Object.ResponseHandlers!.Invoke($"{reply}\r\n");
 
         Assert.DoesNotContain(_dsp.GetOngoingIssues(), i => i.Key == key);
+    }
+
+    [Theory]
+    [InlineData("control_read_only \"Gain\"")]
+    [InlineData("core_read_only \"Gain\"")]
+    public void HandleResponse_GivenAReadOnlyReplyToASet_RaisesOneMajorIssueForThatControlsSet(string reply)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            _dsp.SetLevel(GainName, 50);
+            _mockClient.Object.ResponseHandlers!.Invoke($"{reply}\r\n");
+        }
+
+        var issue = Assert.Single(_dsp.GetOngoingIssues());
+        Assert.Equal(("rejected-command:set Gain", IssueSeverity.Major, $"Test rejected set Gain with {reply}"), (issue.Key, issue.Severity, issue.Message));
+        Assert.Equal(CommunicationState.Degraded, _dsp.CommunicationState);
+    }
+
+    [Fact]
+    public void HandleResponse_GivenAReadOnlyReply_StaysOpenThroughOtherControlValuesAndPushes()
+    {
+        _dsp.SetLevel(GainName, 50);
+        _mockClient.Object.ResponseHandlers!.Invoke("control_read_only \"Gain\"\r\n");
+
+        _dsp.SetAudioMute(MuteName, MuteState.Off);
+        _mockClient.Object.ResponseHandlers!.Invoke($"cv \"{MuteName}\" \"unmuted\" 1 1\r\n");
+        _mockClient.Object.ResponseHandlers!.Invoke($"cv \"{GainName}\" \"-6.40dB\" -6.4 0.989744\r\n");
+
+        Assert.Single(_dsp.GetOngoingIssues(), i => i.Key == "rejected-command:set Gain");
+    }
+
+    [Fact]
+    public void HandleResponse_GivenTheControlValueAnsweringTheNextSet_ResolvesTheReadOnlyIssue()
+    {
+        _dsp.SetLevel(GainName, 50);
+        _mockClient.Object.ResponseHandlers!.Invoke("control_read_only \"Gain\"\r\n");
+
+        _dsp.SetLevel(GainName, 50);
+        _mockClient.Object.ResponseHandlers!.Invoke($"cv \"{GainName}\" \"-6.40dB\" -6.4 0.989744\r\n");
+
+        Assert.Empty(_dsp.GetOngoingIssues());
+        Assert.Equal(CommunicationState.Okay, _dsp.CommunicationState);
+    }
+
+    [Fact]
+    public void HandleResponse_GivenAReadOnlyReplyNamingNoControl_RaisesTheMomentaryRejectedCommandIssue()
+    {
+        _mockClient.Object.ResponseHandlers!.Invoke(InventedReadOnlyReplyNamingNoControl);
+
+        var issue = Assert.Single(_dsp.GetIssues());
+        Assert.Equal((DeviceBase.RejectedCommandIssueKey, IssueStatus.Momentary), (issue.Key, issue.Status));
     }
 
     [Fact]

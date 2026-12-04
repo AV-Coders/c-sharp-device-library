@@ -11,6 +11,13 @@ public class SonySimpleIpControl : Display, ISetTopBox
     public const int ExternalAudioConfirmations = 2;
     public const int ExternalAudioReprobeInterval = 4;
     public const int HomeConfirmations = 2;
+    public const string VideoMuteAction = "video mute";
+    private static readonly ControlCommand PowerCommand = new(PowerAction);
+    private static readonly ControlCommand InputCommand = new(InputAction);
+    private static readonly ControlCommand VolumeCommand = new(VolumeAction);
+    private static readonly ControlCommand MuteCommand = new(MuteAction);
+    private static readonly ControlCommand VideoMuteCommand = new(VideoMuteAction);
+    private static readonly ControlCommand ChannelCommand = new(ChannelAction);
     protected virtual TimeSpan OutstandingExpiry => TimeSpan.FromSeconds(8);
     protected virtual TimeSpan ExternalAudioGrace => TimeSpan.FromSeconds(45);
     protected virtual TimeSpan PowerOnBootWindow => TimeSpan.FromSeconds(30);
@@ -24,7 +31,6 @@ public class SonySimpleIpControl : Display, ISetTopBox
     private const string AudioDetailLabel = "Audio";
     private const string ChannelDetailLabel = "Channel";
     private const string UnsupportedDetailLabel = "Unsupported Commands";
-    private const string RejectedIssuePrefix = "rejected-";
 
     private static readonly Dictionary<Input, string> InputDictionary = new()
     {
@@ -83,7 +89,8 @@ public class SonySimpleIpControl : Display, ISetTopBox
     };
 
     private readonly object _lock = new();
-    private readonly Dictionary<string, Queue<(char Type, DateTime SentAt, string? TriggerId)>> _outstanding = new();
+    private readonly object _sendLock = new();
+    private readonly Dictionary<string, Queue<(ControlCommand? Control, DateTime SentAt, string? TriggerId)>> _outstanding = new();
     private readonly HashSet<string> _overflowWarned = new();
     private readonly HashSet<string> _unsupportedCommands = new();
     private readonly HashSet<string> _warnedInputValues = new();
@@ -149,8 +156,6 @@ public class SonySimpleIpControl : Display, ISetTopBox
         RemoveDetail(UnsupportedDetailLabel);
         RemoveDetail(AudioDetailLabel);
         ClearChannel();
-        foreach (var issue in GetOngoingIssues().Where(i => i.Key.StartsWith(RejectedIssuePrefix)))
-            ResolveIssue(issue.Key);
         if (connectionState == ConnectionState.Connected)
             RestartPolling();
     }
@@ -203,11 +208,14 @@ public class SonySimpleIpControl : Display, ISetTopBox
     {
         if (IsUnsupported(command))
             return;
-        Track(command, 'E');
-        SendCommand(WrapMessage($"E{command}{EnquiryParameter}"));
+        lock (_sendLock)
+        {
+            Track(command, null);
+            SendCommand(WrapMessage($"E{command}{EnquiryParameter}"));
+        }
     }
 
-    private void Control(string command, string parameter)
+    private void Control(string command, string parameter, ControlCommand control)
     {
         if (IsUnsupported(command))
         {
@@ -215,8 +223,11 @@ public class SonySimpleIpControl : Display, ISetTopBox
                 LogWarning("{Command} is not supported by this TV", command);
             return;
         }
-        Track(command, 'C');
-        SendCommand(WrapMessage($"C{command}{parameter}"));
+        lock (_sendLock)
+        {
+            Track(command, control);
+            SendCommand(WrapMessage($"C{command}{parameter}"));
+        }
     }
 
     private bool IsUnsupported(string command)
@@ -225,14 +236,14 @@ public class SonySimpleIpControl : Display, ISetTopBox
             return _unsupportedCommands.Contains(command);
     }
 
-    private void Track(string command, char requestType)
+    private void Track(string command, ControlCommand? control)
     {
         bool warn = false;
         lock (_lock)
         {
             if (!_outstanding.TryGetValue(command, out var queue))
             {
-                queue = new Queue<(char, DateTime, string?)>();
+                queue = new Queue<(ControlCommand?, DateTime, string?)>();
                 _outstanding[command] = queue;
             }
             PurgeExpired(queue);
@@ -243,7 +254,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
             }
             else
             {
-                queue.Enqueue((requestType, DateTime.UtcNow, Trigger.Id));
+                queue.Enqueue((control, DateTime.UtcNow, Trigger.Id));
             }
         }
         if (warn)
@@ -253,7 +264,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
         }
     }
 
-    private (char Type, DateTime SentAt, string? TriggerId)? Untrack(string command)
+    private (ControlCommand? Control, DateTime SentAt, string? TriggerId)? Untrack(string command)
     {
         lock (_lock)
         {
@@ -264,7 +275,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
         }
     }
 
-    private void PurgeExpired(Queue<(char Type, DateTime SentAt, string? TriggerId)> queue)
+    private void PurgeExpired(Queue<(ControlCommand? Control, DateTime SentAt, string? TriggerId)> queue)
     {
         var cutoff = DateTime.UtcNow - OutstandingExpiry;
         while (queue.Count > 0 && queue.Peek().SentAt < cutoff)
@@ -330,7 +341,6 @@ public class SonySimpleIpControl : Display, ISetTopBox
             return;
         }
 
-        CommunicationState = CommunicationState.Okay;
         char type = frame[2];
         string command = frame.Substring(3, 4);
         string value = frame.Substring(7, 16);
@@ -338,12 +348,14 @@ public class SonySimpleIpControl : Display, ISetTopBox
         switch (type)
         {
             case 'N':
+                CommunicationState = CommunicationState.Okay;
                 ApplyState(command, value);
                 break;
             case 'A':
                 HandleAnswer(command, value);
                 break;
             default:
+                CommunicationState = CommunicationState.Okay;
                 LogDebug("Ignoring frame type {Type} for {Command}", type, command);
                 break;
         }
@@ -352,25 +364,30 @@ public class SonySimpleIpControl : Display, ISetTopBox
     private void HandleAnswer(string command, string value)
     {
         var request = Untrack(command);
-        char? requestType = request?.Type;
+        var control = request?.Control;
 
         using (Trigger.Resume(request?.TriggerId))
         using (PushProperties("HandleAnswer"))
         {
+            if (control != null && value is UnsupportedValue or NotApplicableValue)
+            {
+                ReportCommandRejected(request?.TriggerId, control, value);
+                return;
+            }
+
+            CommunicationState = CommunicationState.Okay;
             if (value == UnsupportedValue)
             {
-                if (requestType == 'E')
-                    MarkUnsupported(command);
+                if (request == null)
+                    ReportRejected(null, Name, command, value);
                 else
-                    RejectControl(command, "is not supported by this TV");
+                    MarkUnsupported(command);
                 return;
             }
 
             if (value == NotApplicableValue)
             {
-                if (requestType == 'C')
-                    RejectControl(command, "was rejected by the TV");
-                else if (requestType == null)
+                if (request == null)
                     LogDebug("Ignoring an unattributable not-applicable answer for {Command}", command);
                 else
                     HandleNotApplicableEnquiry(command);
@@ -379,12 +396,12 @@ public class SonySimpleIpControl : Display, ISetTopBox
 
             if (value == SuccessValue)
             {
-                if (requestType == 'C')
+                if (control != null)
                 {
-                    ResolveIssue($"{RejectedIssuePrefix}{command}");
+                    ReportCommandAccepted(control);
                     return;
                 }
-                if (requestType == null)
+                if (request == null)
                 {
                     LogDebug("Ignoring an unexpected ambiguous answer for {Command}", command);
                     return;
@@ -406,12 +423,6 @@ public class SonySimpleIpControl : Display, ISetTopBox
         }
         LogInformation("{Command} is not supported by this TV", command);
         SetDetail(UnsupportedDetailLabel, detail, DetailTone.Warning);
-    }
-
-    private void RejectControl(string command, string reason)
-    {
-        LogWarning("{Command} {Reason}", command, reason);
-        RaiseMomentaryIssue($"{command} command {reason}", $"{RejectedIssuePrefix}{command}", IssueSeverity.Minor, 3);
     }
 
     private void HandleNotApplicableEnquiry(string command)
@@ -685,16 +696,16 @@ public class SonySimpleIpControl : Display, ISetTopBox
     {
         _tvConfirmedOn = false;
         HandlePoweredOff(reportedByTv: false);
-        Control("POWR", $"{0:D16}");
+        Control("POWR", $"{0:D16}", PowerCommand);
     }
 
     protected override void DoPowerOn()
     {
         _powerOnSentAt = DateTime.UtcNow;
-        Control("POWR", $"{1:D16}");
+        Control("POWR", $"{1:D16}", PowerCommand);
     }
 
-    protected override void DoSetInput(Input input) => Control("INPT", InputDictionary[input]);
+    protected override void DoSetInput(Input input) => Control("INPT", InputDictionary[input], InputCommand);
 
     public override void SetVolume(int volume)
     {
@@ -703,7 +714,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
         base.SetVolume(volume);
     }
 
-    protected override void DoSetVolume(int volume) => Control("VOLU", $"{volume:D16}");
+    protected override void DoSetVolume(int volume) => Control("VOLU", $"{volume:D16}", VolumeCommand);
 
     public override void SetAudioMute(MuteState state)
     {
@@ -713,7 +724,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
     }
 
     protected override void DoSetAudioMute(MuteState state) =>
-        Control("AMUT", $"{(state == MuteState.On ? 1 : 0):D16}");
+        Control("AMUT", $"{(state == MuteState.On ? 1 : 0):D16}", MuteCommand);
 
     private bool RefuseWhileExternalAudio(string what)
     {
@@ -727,7 +738,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
 
     public void SetVideoMute(MuteState desiredState)
     {
-        Control("PMUT", $"{(desiredState == MuteState.On ? 1 : 0):D16}");
+        Control("PMUT", $"{(desiredState == MuteState.On ? 1 : 0):D16}", VideoMuteCommand);
         VideoMute = desiredState;
     }
 
@@ -753,7 +764,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
             ResolveIssue(InputIssueKey);
         }
 
-        Control("IRCC", $"{code:D16}");
+        Control("IRCC", $"{code:D16}", new ControlCommand(RemoteButtonAction, button.ToString()));
 
         if (button == RemoteButton.Power)
             DesiredPowerState = PowerState.Unknown;
@@ -761,7 +772,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
 
     public void SetChannel(int channel) => SetChannel(channel, 0);
 
-    public void SetChannel(int major, int minor) => Control("CHNN", $"{major:D8}.{minor:D7}");
+    public void SetChannel(int major, int minor) => Control("CHNN", $"{major:D8}.{minor:D7}", ChannelCommand);
 
     public void ToggleSubtitles() => SendIRCode(RemoteButton.Subtitle);
 }

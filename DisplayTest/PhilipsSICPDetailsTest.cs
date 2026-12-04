@@ -305,7 +305,7 @@ public class PhilipsSICPDetailsTest() : PhilipsPollBench(captureLogs: false)
     }
 
     [Fact]
-    public async Task Poll_GivenAPowerCommandRejectedDuringARead_RaisesAMomentaryIssueNamingTheCommand_AndTheReadIsAnswered()
+    public async Task Poll_GivenAPowerCommandRejectedDuringARead_RaisesTheRejectedPowerIssue_AndTheReadIsAnswered()
     {
         AnswerEveryRead();
         Answer(ModelQuery);
@@ -317,10 +317,10 @@ public class PhilipsSICPDetailsTest() : PhilipsPollBench(captureLogs: false)
 
         Assert.Equal("10BDL3051T", Detail("Model"));
         var issue = Assert.Single(_display.GetIssues());
-        Assert.Equal("rejected-command", issue.Key);
-        Assert.Equal(IssueStatus.Momentary, issue.Status);
-        Assert.Equal(IssueSeverity.Minor, issue.Severity);
-        Assert.Equal($"The display rejected the command {PowerOffCommand} with {Convert.ToHexString(ManualNotAvailable)}", issue.Message);
+        Assert.Equal("rejected-command:power", issue.Key);
+        Assert.Equal(IssueStatus.Ongoing, issue.Status);
+        Assert.Equal(IssueSeverity.Major, issue.Severity);
+        Assert.Equal($"Test display rejected power with {Convert.ToHexString(ManualNotAvailable)}", issue.Message);
     }
 
     [Fact]

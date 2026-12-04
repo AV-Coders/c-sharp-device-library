@@ -9,6 +9,7 @@ public class GlobalCacheContactClosure : DeviceBase
     public const int Ip2ccRelayCount = 3;
     public const string UnansweredIssueKey = "unanswered-command";
     public const string UnreadableReplyIssueKey = "unreadable-reply";
+    public const string SetRelayAction = "set relay";
     public const int MaxUnterminatedLength = 1024;
     public static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(5);
 
@@ -184,9 +185,13 @@ public class GlobalCacheContactClosure : DeviceBase
 
     private void HandleState(string address, string value)
     {
-        using (Trigger.Resume(_sent.TakeReply(command => command.Split(FieldSeparator)[AddressField] == address)?.TriggerId))
+        var sent = _sent.TakeReply(command => command.Split(FieldSeparator)[AddressField] == address);
+        using (Trigger.Resume(sent?.TriggerId))
         {
             CommunicationState = CommunicationState.Okay;
+            if (sent?.Command.StartsWith(SetStateCommand, StringComparison.Ordinal) == true)
+                using (PushProperties())
+                    ReportCommandAccepted(new ControlCommand(SetRelayAction, address));
             SetDetail($"{RelayLabelPrefix}{address}", value switch
             {
                 ClosedValue => ClosedText,
@@ -198,13 +203,20 @@ public class GlobalCacheContactClosure : DeviceBase
 
     private void HandleRejection(string line)
     {
-        CommunicationState = CommunicationState.Okay;
         if (_sent.TakeError() is not { } rejected)
         {
+            CommunicationState = CommunicationState.Okay;
             LogWarning("The Global Cache sent {Reply} with no command awaiting a reply", Escaped(line));
             return;
         }
-        ReportRejected(rejected.TriggerId, "The Global Cache", rejected.Command, Escaped(line));
+        if (rejected.Command.StartsWith(SetStateCommand, StringComparison.Ordinal))
+        {
+            using (Trigger.Resume(rejected.TriggerId))
+            using (PushProperties())
+                ReportCommandRejected(rejected.TriggerId, new ControlCommand(SetRelayAction, rejected.Command.Split(FieldSeparator)[AddressField]), Escaped(line));
+            return;
+        }
+        ReportReadRejected(rejected.TriggerId, rejected.Command, Escaped(line));
     }
 
     private void ScheduleUnansweredCheck()

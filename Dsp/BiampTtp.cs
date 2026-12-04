@@ -73,6 +73,8 @@ public class BiampTtp : Dsp
     public static readonly ushort DefaultPort = 22;
     public static readonly string DefaultUser = "default";
     public static readonly string DefaultPassword = string.Empty;
+    public const string RecallPresetAction = "recall preset";
+    private const string StateControlType = "state";
     public const int KeepAliveReplyWindowMs = 1000;
     public const int SlowKeepAliveReplyMs = 500;
     public const int MaxMissedKeepAlives = 3;
@@ -82,7 +84,6 @@ public class BiampTtp : Dsp
     private const string UnansweredQueryIssueKey = "unanswered-query";
     private const string SlowRepliesIssueKey = "slow-replies";
     private const string FirmwareHealthIssueKey = "firmware-health";
-    private const string ErrorReplyIssueKey = "error-reply";
     private const string FirmwareIssueKey = "firmware-read";
     private const string SerialIssueKey = "serial-read";
     private const string DeviceInfoIssueKey = "device-info-read";
@@ -159,6 +160,8 @@ public class BiampTtp : Dsp
     private int _initialising;
     private readonly Queue<OutstandingCommand> _outstandingCommands = new();
     private readonly object _outstandingCommandsLock = new();
+    private long _sendOrder;
+    private long _interruptedBefore;
     private readonly FaderCurve _faderCurve;
 
     public BiampTtp(CommunicationClient commsClient, string name = "Biamp", int pollIntervalInMilliseconds = 200, FaderCurve faderCurve = FaderCurve.Linear)
@@ -204,35 +207,65 @@ public class BiampTtp : Dsp
         }
     }
 
-    private void SendNonPollCommand(string command)
+    private void SendNonPollCommand(string command, ControlCommand control)
     {
-        var interrupted = _currentQuery;
-        if (interrupted != null)
-        {
-            lock (_interruptedQueryLock)
-            {
-                _interruptedQuery = interrupted;
-                _interruptedAt = TimeProvider.GetTimestamp();
-            }
-            _pendingQueries.Enqueue(interrupted);
-        }
-        _currentQuery = null;
         lock (_outstandingCommandsLock)
-            _outstandingCommands.Enqueue(new OutstandingCommand(command, Trigger.Id));
-        CommunicationClient.Send(command);
+        {
+            var outstanding = new OutstandingCommand(command, control, Trigger.Id, ++_sendOrder);
+            var interrupted = _currentQuery;
+            if (interrupted != null)
+            {
+                lock (_interruptedQueryLock)
+                {
+                    _interruptedQuery = interrupted;
+                    _interruptedAt = TimeProvider.GetTimestamp();
+                    _interruptedBefore = outstanding.Order;
+                }
+                _pendingQueries.Enqueue(interrupted);
+            }
+            _currentQuery = null;
+            _outstandingCommands.Enqueue(outstanding);
+            CommunicationClient.Send(command);
+        }
     }
 
     private void SendSubscription(string subscription)
     {
         lock (_outstandingCommandsLock)
-            _outstandingCommands.Enqueue(new OutstandingCommand(subscription, Trigger.Id));
-        CommunicationClient.Send(subscription);
+        {
+            _outstandingCommands.Enqueue(new OutstandingCommand(subscription, null, Trigger.Id, ++_sendOrder));
+            CommunicationClient.Send(subscription);
+        }
     }
 
     private OutstandingCommand? TakeOutstandingCommand()
     {
         lock (_outstandingCommandsLock)
             return _outstandingCommands.TryDequeue(out var command) ? command : null;
+    }
+
+    private OutstandingCommand? TakeTheCommandIfItWasSentFirst()
+    {
+        lock (_outstandingCommandsLock)
+        {
+            if (!_outstandingCommands.TryPeek(out var command))
+                return null;
+            if (SentAfterTheOldestKeepAlive(command) || SentAfterTheInterruptedQuery(command))
+                return null;
+            return _outstandingCommands.Dequeue();
+        }
+    }
+
+    private bool SentAfterTheOldestKeepAlive(OutstandingCommand command)
+    {
+        lock (_keepAlivesLock)
+            return _keepAlives.TryPeek(out var keepAlive) && keepAlive.Order < command.Order;
+    }
+
+    private bool SentAfterTheInterruptedQuery(OutstandingCommand command)
+    {
+        lock (_interruptedQueryLock)
+            return _interruptedQuery != null && command.Order >= _interruptedBefore;
     }
 
     private Query? TakeInterruptedQuery()
@@ -383,11 +416,15 @@ public class BiampTtp : Dsp
 
     private async Task SendTheKeepAlive(CancellationToken token)
     {
-        var keepAlive = new KeepAlive(TimeProvider.GetTimestamp(), Trigger.Id);
-        lock (_keepAlivesLock)
-            _keepAlives.Enqueue(keepAlive);
         PollSent();
-        CommunicationClient.Send(KeepAliveRequest);
+        KeepAlive keepAlive;
+        lock (_outstandingCommandsLock)
+        {
+            keepAlive = new KeepAlive(TimeProvider.GetTimestamp(), Trigger.Id, ++_sendOrder);
+            lock (_keepAlivesLock)
+                _keepAlives.Enqueue(keepAlive);
+            CommunicationClient.Send(KeepAliveRequest);
+        }
 
         await Task.Delay(KeepAliveReplyWindow, TimeProvider, token);
         if (TryMarkMissed(keepAlive))
@@ -603,7 +640,11 @@ public class BiampTtp : Dsp
     {
         using (Trigger.Resume(command.TriggerId))
         using (PushProperties("HandleCommandReply"))
+        {
             LogVerbose("The Tesira answered {Command} with {Reply}", command.Command.Trim(), line);
+            if (command.Control is { } control)
+                ReportCommandAccepted(control);
+        }
     }
 
     private void HandleCommandError(OutstandingCommand command, string line)
@@ -611,16 +652,18 @@ public class BiampTtp : Dsp
         using (Trigger.Resume(command.TriggerId))
         using (PushProperties("HandleCommandError"))
         {
-            if (line.Contains(AlreadySubscribedError))
+            if (command.Control is { } control)
+                ReportCommandRejected(command.TriggerId, control, line);
+            else if (line.Contains(AlreadySubscribedError))
                 LogVerbose("The subscription {Command} is still in place: {Reply}", command.Command.Trim(), line);
             else
-                RaiseMomentaryIssue($"The Tesira returned {line} to {command.Command.Trim()}", ErrorReplyIssueKey);
+                ReportReadRejected(command.TriggerId, command.Command.Trim(), line);
         }
     }
 
     private void HandleErrorReply(string line)
     {
-        if (TakeOutstandingCommand() is { } command)
+        if (TakeTheCommandIfItWasSentFirst() is { } command)
         {
             HandleCommandError(command, line);
             return;
@@ -635,6 +678,7 @@ public class BiampTtp : Dsp
         using (Trigger.Resume(current?.TriggerId))
         using (PushProperties("HandleErrorReply"))
         {
+            CommunicationState = CommunicationState.Okay;
             ResolveIssue(UnansweredQueryIssueKey);
             switch (current?.BiampQuery)
             {
@@ -653,11 +697,11 @@ public class BiampTtp : Dsp
                 case BiampQuery.Aliases:
                     HandleReadError(AliasesIssueKey, AliasesCommand, line, MissingControlsLabel);
                     break;
+                case null:
+                    ReportRejected(null, Name, "a command no longer awaiting a reply", line);
+                    break;
                 default:
-                    RaiseMomentaryIssue(current == null
-                            ? $"The Tesira returned an error: {line}"
-                            : $"The Tesira returned an error to {current.DspCommand.Trim()}: {line}",
-                        ErrorReplyIssueKey);
+                    ReportReadRejected(current.TriggerId, current.DspCommand.Trim(), line);
                     break;
             }
         }
@@ -1004,12 +1048,12 @@ public class BiampTtp : Dsp
 
     private sealed record TesiraFault(string IssueKey, string Message, IssueSeverity Severity);
 
-    private sealed record KeepAlive(long SentAt, string? TriggerId)
+    private sealed record KeepAlive(long SentAt, string? TriggerId, long Order)
     {
         public bool Missed { get; set; }
     }
 
-    private sealed record OutstandingCommand(string Command, string? TriggerId);
+    private sealed record OutstandingCommand(string Command, ControlCommand? Control, string? TriggerId, long Order);
 
     private void DropValueWithNoCurrentQuery(string value)
     {
@@ -1141,7 +1185,7 @@ public class BiampTtp : Dsp
             // Value must be between 1001 and 9999.
             if (presetNumber is > 1000 and < 10000)
             {
-                SendNonPollCommand($"DEVICE recallPreset {presetNumber}\n");
+                SendNonPollCommand($"DEVICE recallPreset {presetNumber}\n", new ControlCommand(RecallPresetAction, presetNumber.ToString()));
                 LogVerbose("Recalled preset {presetNumber}", presetNumber);
             }
             else
@@ -1158,7 +1202,7 @@ public class BiampTtp : Dsp
             // DEVICE recallPresetByName "EWIS_On"
             if (presetName.Length > 0)
             {
-                SendNonPollCommand($"DEVICE recallPresetByName \"{presetName}\"\n");
+                SendNonPollCommand($"DEVICE recallPresetByName \"{presetName}\"\n", new ControlCommand(RecallPresetAction, presetName));
                 LogVerbose("Recalled preset \"{presetName}\"", presetName);
             }
         }
@@ -1173,7 +1217,8 @@ public class BiampTtp : Dsp
                 LogWarning("Unknown level {ControlName} at index {ControlIndex}, not setting it to {Percentage}", controlName, controlIndex, percentage);
             return;
         }
-        SendNonPollCommand($"{controlName} set level {controlIndex} {gain.PercentageToDb(percentage)}\n");
+        SendNonPollCommand($"{controlName} set level {controlIndex} {gain.PercentageToDb(percentage)}\n",
+            new ControlCommand(SetAction, $"{LevelControlType} {controlName} {controlIndex}"));
     }
 
     public void LevelUp(string controlName, int index, int amount)
@@ -1202,7 +1247,8 @@ public class BiampTtp : Dsp
 
     public void SetAudioMute(string controlName, int controlIndex, MuteState muteState)
     {
-        SendNonPollCommand($"{controlName} set mute {controlIndex} {_muteStateDictionary[muteState]}\n");
+        SendNonPollCommand($"{controlName} set mute {controlIndex} {_muteStateDictionary[muteState]}\n",
+            new ControlCommand(SetAction, $"{MuteControlType} {controlName} {controlIndex}"));
     }
 
     public void ToggleAudioMute(string controlName, int controlIndex)
@@ -1234,7 +1280,8 @@ public class BiampTtp : Dsp
 
     public void SetState(string controlName, int controlIndex, bool state)
     {
-        SendNonPollCommand($"{controlName} set state {controlIndex} {state.ToString().ToLower()}\n");
+        SendNonPollCommand($"{controlName} set state {controlIndex} {state.ToString().ToLower()}\n",
+            new ControlCommand(SetAction, $"{StateControlType} {controlName} {controlIndex}"));
     }
 
     public int GetLevel(string controlName, int controlIndex)

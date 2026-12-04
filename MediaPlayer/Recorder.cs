@@ -4,6 +4,11 @@ namespace AVCoders.MediaPlayer;
 
 public abstract class Recorder : MediaPlayer
 {
+    public const string RecordAction = "record";
+    public const string PauseAction = "pause";
+    public const string StopAction = "stop";
+    public const string MarkerAction = "marker";
+
     public event EventHandler<TransportState>? TransportStateChanging;
     public StringHandler? TimestampHandlers;
 

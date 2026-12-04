@@ -279,7 +279,7 @@ public class ExtronDtp2Cp82Test
         Respond("E10");
 
         Assert.Contains(_switcher.GetIssues(),
-            issue => issue.Key == "rejected-command" && issue.Status == IssueStatus.Momentary && issue.Message.Contains("E10"));
+            issue => issue.Key == "rejected-command:route All output 1" && issue.Status == IssueStatus.Ongoing && issue.Message.Contains("E10"));
     }
 
     [Fact]
@@ -779,7 +779,7 @@ public class ExtronDtp2Cp82BenchTest
         Respond(["E13\r\n", ExtronBenchCaptures.Dtp2Cp82SignalPresenceReply, ExtronBenchCaptures.Dtp2Cp82TemperatureReply]);
 
         var issue = Assert.Single(_switcher.GetIssues());
-        Assert.Equal(("rejected-command", IssueStatus.Momentary, "The switcher rejected 3*2% with E13"),
+        Assert.Equal(("rejected-command:route Vid output 2", IssueStatus.Ongoing, $"{_switcher.Name} rejected route Vid output 2 with E13"),
             (issue.Key, issue.Status, issue.Message));
         Assert.Equal(RouteTrigger, Assert.Single(_logs.Logs, log => log.Message == issue.Message).TriggerId);
         Assert.Equal(new DeviceDetail("Temperature", "34"), Detail("Temperature"));
@@ -797,7 +797,7 @@ public class ExtronDtp2Cp82BenchTest
 
         Assert.Equal("5", _switcher.Outputs[1].StreamAddress);
         var issue = Assert.Single(_switcher.GetIssues());
-        Assert.Equal("rejected-command", issue.Key);
+        Assert.Equal("rejected-command:route All output 1", issue.Key);
         Assert.Equal(RouteTrigger, Assert.Single(_logs.Logs, log => log.Message == issue.Message).TriggerId);
         Assert.Equal(new DeviceDetail("Temperature", "34"), Detail("Temperature"));
     }

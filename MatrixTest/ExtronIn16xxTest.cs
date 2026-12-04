@@ -841,14 +841,51 @@ public class ExtronIn16xxTest
     }
 
     [Fact]
-    public void RejectedRoute_RaisesAMomentaryIssue()
+    public void RejectedRoute_RaisesTheRejectedRouteIssue()
     {
         _switcher.RouteAV(4, 1);
 
         Respond("E01\r\n");
 
         var issue = Assert.Single(_switcher.GetIssues());
-        Assert.Equal(("rejected-command", IssueStatus.Momentary, "The switcher rejected 4! with E01"), (issue.Key, issue.Status, issue.Message));
+        Assert.Equal(("rejected-command:route All", IssueStatus.Ongoing, $"{_switcher.Name} rejected route All with E01"), (issue.Key, issue.Status, issue.Message));
+    }
+
+    [Fact]
+    public void AcceptedAudioRoute_LeavesTheRejectedRouteOpen()
+    {
+        _switcher.RouteAV(4, 1);
+        Respond("E01\r\n");
+
+        _switcher.RouteAudio(4, 1);
+        Respond("In04 Aud\r\n");
+
+        Assert.Equal("rejected-command:route All", Assert.Single(_switcher.GetOngoingIssues()).Key);
+        Assert.Equal(CommunicationState.Degraded, _switcher.CommunicationState);
+    }
+
+    [Fact]
+    public void AcceptedRouteOfAnotherInput_ResolvesTheRejectedRoute()
+    {
+        _switcher.RouteAV(4, 1);
+        Respond("E01\r\n");
+
+        _switcher.RouteAV(3, 1);
+        Respond("In03 All\r\n");
+
+        Assert.Empty(_switcher.GetOngoingIssues());
+        Assert.Equal(CommunicationState.Okay, _switcher.CommunicationState);
+    }
+
+    [Fact]
+    public async Task RejectedRead_RaisesNothingAndSetsOkay()
+    {
+        await Connect();
+
+        Respond("E01\r\n");
+
+        Assert.Empty(_switcher.GetIssues());
+        Assert.Equal(CommunicationState.Okay, _switcher.CommunicationState);
     }
 
     [Fact]

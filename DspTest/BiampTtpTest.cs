@@ -427,7 +427,7 @@ public class BiampTtpTest
     }
 
     [Fact]
-    public async Task HandleResponse_GivenAnErrorReply_RaisesAnIssueAndAsksTheNextQuery()
+    public async Task HandleResponse_GivenAnErrorReplyToAQuery_RaisesNothingAndAsksTheNextQuery()
     {
         const string errorReply = "-ERR address not found:{\"deviceId\":0 \"classCode\":0 \"instanceNum\":0}";
         var (client, dsp) = CreatePollingDsp();
@@ -437,9 +437,19 @@ public class BiampTtpTest
         await dsp.PollNow();
 
         Assert.Contains(MinLevelQuery, client.Sent);
-        var issue = Assert.Single(dsp.GetIssues(), i => i.Key == "error-reply");
-        Assert.Equal($"The Tesira returned an error to {MaxLevelQuery.Trim()}: {errorReply}", issue.Message);
-        Assert.DoesNotContain(dsp.GetIssues(), i => i.Key == "unanswered-query");
+        Assert.Empty(dsp.GetIssues());
+    }
+
+    [Fact]
+    public async Task HandleResponse_GivenAnErrorReplyToAQuery_SetsOkay()
+    {
+        const string errorReply = "-ERR address not found:{\"deviceId\":0 \"classCode\":0 \"instanceNum\":0}";
+        var (client, dsp) = CreatePollingDsp();
+        await dsp.PollNow();
+
+        client.ResponseHandlers?.Invoke($"{errorReply}\r\n");
+
+        Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
     }
 
     [Fact]
@@ -457,8 +467,36 @@ public class BiampTtpTest
         dsp.SetLevel(GainName, 0);
 
         Assert.Contains($"{GainName} set level 1 -80\n", client.Sent);
-        var issue = Assert.Single(dsp.GetIssues(), i => i.Key == "error-reply");
-        Assert.Equal($"The Tesira returned {errorReply} to {GainName} set level 1 -50", issue.Message);
+        var issue = Assert.Single(dsp.GetIssues(), i => i.Key == $"rejected-command:set level {GainName} 1");
+        Assert.Equal($"Test rejected set level {GainName} 1 with {errorReply}", issue.Message);
+    }
+
+    [Fact]
+    public void HandleResponse_GivenAnErrorToASet_RaisesOneMajorIssueUntilThatSetIsAccepted()
+    {
+        const string errorReply = "-ERR INVALID_PARAMETER";
+        var (client, dsp) = CreateConnectedDsp();
+        dsp.AddControl(_volumeLevelHandler.Object, GainName);
+        dsp.AddControl(_muteStateHandler.Object, MuteName);
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+        dsp.SetLevel(GainName, 50);
+        client.ResponseHandlers?.Invoke($"{errorReply}\r\n");
+
+        var issue = Assert.Single(dsp.GetOngoingIssues());
+        Assert.Equal(($"rejected-command:set level {GainName} 1", IssueSeverity.Major), (issue.Key, issue.Severity));
+        Assert.Equal(CommunicationState.Degraded, dsp.CommunicationState);
+
+        dsp.SetAudioMute(MuteName, MuteState.On);
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+
+        Assert.Single(dsp.GetOngoingIssues(), i => i.Key == $"rejected-command:set level {GainName} 1");
+
+        dsp.SetLevel(GainName, 50);
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+
+        Assert.Empty(dsp.GetOngoingIssues());
+        Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
     }
 
     [Fact]
@@ -494,25 +532,85 @@ public class BiampTtpTest
 
         client.ResponseHandlers?.Invoke($"{errorReply}\r\n");
 
-        var issue = Assert.Single(dsp.GetIssues(), i => i.Key == "error-reply");
-        Assert.Equal($"The Tesira returned an error to {MinLevelQuery.Trim()}: {errorReply}", issue.Message);
+        Assert.Empty(dsp.GetIssues());
+        Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
     }
 
     [Fact]
-    public async Task HandleResponse_AfterACommandIsAcknowledged_GivesAnErrorToTheInterruptedQuery()
+    public async Task HandleResponse_GivenAnErrorBeforeTheInterruptingCommandsReply_GivesTheErrorToTheInterruptedQuery()
     {
         const string errorReply = "-ERR address not found";
         var (client, dsp) = CreatePollingDsp();
         await dsp.PollNow();
         dsp.SetLevel(GainName, 50);
-        client.ResponseHandlers?.Invoke("+OK\r\n");
 
+        client.ResponseHandlers?.Invoke($"{errorReply}\r\n");
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+        await dsp.PollNow();
+
+        Assert.Equal(MinLevelQuery, client.Sent[^1]);
+        Assert.Empty(dsp.GetIssues());
+    }
+
+    [Fact]
+    public async Task HandleResponse_GivenTheInterruptedQuerysErrorThenTheCommandsError_GivesEachToItsOwn()
+    {
+        const string errorReply = "-ERR address not found";
+        var (client, dsp) = CreatePollingDsp();
+        await dsp.PollNow();
+        dsp.SetLevel(GainName, 50);
+
+        client.ResponseHandlers?.Invoke($"{errorReply}\r\n");
         client.ResponseHandlers?.Invoke($"{errorReply}\r\n");
         await dsp.PollNow();
 
         Assert.Equal(MinLevelQuery, client.Sent[^1]);
-        var issue = Assert.Single(dsp.GetIssues(), i => i.Key == "error-reply");
-        Assert.Equal($"The Tesira returned an error to {MaxLevelQuery.Trim()}: {errorReply}", issue.Message);
+        var issue = Assert.Single(dsp.GetOngoingIssues());
+        Assert.Equal($"rejected-command:set level {GainName} 1", issue.Key);
+    }
+
+    [Fact]
+    public void HandleResponse_GivenTheKeepAlivesErrorBeforeACommandsReply_GivesTheErrorToTheKeepAlive()
+    {
+        var (client, dsp) = CreateConnectedDsp();
+        _ = dsp.StartPoll();
+        dsp.RecallPreset(1001);
+
+        client.ResponseHandlers?.Invoke($"{GeneralFailureError}\r\n");
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+
+        Assert.NotNull(Detail(dsp, "Reply Time"));
+        Assert.DoesNotContain(dsp.GetIssues(), i => i.Key.StartsWith(DeviceBase.RejectedCommandIssueKey));
+    }
+
+    [Fact]
+    public void HandleResponse_GivenTheKeepAlivesErrorThenTheCommandsError_GivesEachToItsOwn()
+    {
+        var (client, dsp) = CreateConnectedDsp();
+        _ = dsp.StartPoll();
+        dsp.RecallPreset(1001);
+
+        client.ResponseHandlers?.Invoke($"{GeneralFailureError}\r\n");
+        client.ResponseHandlers?.Invoke($"{GeneralFailureError}\r\n");
+
+        Assert.NotNull(Detail(dsp, "Reply Time"));
+        var issue = Assert.Single(dsp.GetOngoingIssues());
+        Assert.Equal("rejected-command:recall preset 1001", issue.Key);
+    }
+
+    [Fact]
+    public void HandleResponse_GivenAnErrorToACommandSentBeforeTheKeepAlive_GivesItToTheCommand()
+    {
+        var (client, dsp) = CreateConnectedDsp();
+        dsp.RecallPreset(1001);
+        _ = dsp.StartPoll();
+
+        client.ResponseHandlers?.Invoke($"{GeneralFailureError}\r\n");
+        client.ResponseHandlers?.Invoke($"{TesiraReplies.NoFaults}\r\n");
+
+        Assert.NotNull(Detail(dsp, "Reply Time"));
+        var issue = Assert.Single(dsp.GetOngoingIssues());
+        Assert.Equal("rejected-command:recall preset 1001", issue.Key);
     }
 
     [Fact]
@@ -524,7 +622,7 @@ public class BiampTtpTest
 
         client.ResponseHandlers?.Invoke(TesiraReplies.AlreadySubscribed);
 
-        Assert.DoesNotContain(dsp.GetIssues(), i => i.Key == "error-reply");
+        Assert.Empty(dsp.GetIssues());
     }
 
     [Fact]
@@ -538,8 +636,8 @@ public class BiampTtpTest
 
         client.ResponseHandlers?.Invoke($"{errorReply}\r\n");
 
-        var issue = Assert.Single(dsp.GetIssues(), i => i.Key == "error-reply");
-        Assert.Equal($"The Tesira returned an error to {MaxLevelQuery.Trim()}: {errorReply}", issue.Message);
+        Assert.Empty(dsp.GetIssues());
+        Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
     }
 
     [Fact]
@@ -572,18 +670,17 @@ public class BiampTtpTest
     [InlineData(BiampQuery.DeviceInfo, DeviceInfoQueryCommand, TesiraReplies.AttributeNotSupported, new[] { "Model", "Revision" })]
     [InlineData(BiampQuery.NetworkStatus, NetworkStatusQueryCommand, TesiraReplies.AttributeNotSupported, new[] { "Hostname", "DNS" })]
     [InlineData(BiampQuery.Aliases, AliasesQueryCommand, TesiraReplies.UnsupportedSessionAttribute, new[] { "Missing Controls" })]
-    public void HandleResponse_GivenANotSupportedErrorToADeviceQuery_ShowsItIsNotSupportedWithNoIssue(BiampQuery query, string command, string error, string[] labels)
+    public void HandleResponse_GivenANotSupportedErrorToADeviceQuery_ShowsItIsNotSupportedWithNoIssue_AndSetsOkay(BiampQuery query, string command, string error, string[] labels)
     {
         var client = new TestTcpClient();
         var dsp = new TestableBiampTtp(client, _time);
-        var communicationState = dsp.CommunicationState;
 
         AnswerTheQuery(client, dsp, new Query("DEVICE", query, command), error);
 
         foreach (var label in labels)
             Assert.Equal(new DeviceDetail(label, $"Not supported: {error}", DetailTone.Normal), Detail(dsp, label));
         Assert.Empty(dsp.GetIssues());
-        Assert.Equal(communicationState, dsp.CommunicationState);
+        Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
     }
 
     [Theory]
@@ -900,7 +997,7 @@ public class BiampTtpTest
 
         var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key == FaultsIssueKey);
         Assert.Equal($"The Tesira did not give a real reply to DEVICE get activeFaultList 3 times in a row, the last was {GeneralFailureError}", issue.Message);
-        Assert.DoesNotContain(dsp.GetIssues(), i => i.Key == "error-reply");
+        Assert.DoesNotContain(dsp.GetIssues(), i => i.Key.StartsWith(DeviceBase.RejectedCommandIssueKey));
     }
 
     [Fact]
@@ -1306,7 +1403,7 @@ public class BiampTtpTest
 
             Assert.Equal(MaxLevelQuery, client.Sent[^1]);
             Assert.Contains(_logs.Logs, x => x.Message == "The DEVICE get activeFaultList reply took 1000 ms, so it was already counted as missed");
-            Assert.DoesNotContain(dsp.GetIssues(), i => i.Key == "error-reply");
+            Assert.DoesNotContain(dsp.GetIssues(), i => i.Key.StartsWith(DeviceBase.RejectedCommandIssueKey));
         }
 
         [Fact]
@@ -1354,10 +1451,10 @@ public class BiampTtpTest
             using (Trigger.Resume(ReplyingTcpClient.ReceiveTriggerId))
                 client.ResponseHandlers?.Invoke(errorReply);
 
-            var log = Assert.Single(_logs.Logs, x => x.Message == $"The Tesira returned {errorReply} to {GainName} set level 1 -50");
-            Assert.Equal(LogLevel.Warning, log.Level);
-            Assert.Equal(setTrigger, log.TriggerId);
-            Assert.Single(dsp.GetIssues(), i => i.Key == "error-reply" && i.Status == IssueStatus.Momentary);
+            var logs = _logs.Logs.Where(x => x.Message == $"Test rejected set level {GainName} 1 with {errorReply}").ToList();
+            Assert.NotEmpty(logs);
+            Assert.All(logs, log => Assert.Equal(setTrigger, log.TriggerId));
+            Assert.Single(dsp.GetOngoingIssues(), i => i.Key == $"rejected-command:set level {GainName} 1");
         }
 
         [Fact]

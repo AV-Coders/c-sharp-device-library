@@ -61,7 +61,7 @@ Every control command on `SonyVisca` and the drivers built on it has an action, 
 
 | Driver | Actions |
 | --- | --- |
-| `SonyVisca`, `AverVisca`, `CrestronIvCam`, `CrestronIvCamI12` | `PowerAction`, `ZoomAction`, `PanTiltAction`, `FocusAction`, `RecallPresetAction`, `SavePresetAction` |
+| `SonyVisca`, `AverVisca`, `CrestronIvCam`, `CrestronIvCamI12` | `DeviceBase.PowerAction`, `ZoomAction`, `PanTiltAction`, `FocusAction`, `RecallPresetAction`, `SavePresetAction` |
 | `ITrackingCamera` (`AverVisca`, `CrestronIvCamI12`) | `ITrackingCamera.SetTrackingAction` |
 | `CrestronIvCamI12` | `SelectCameraAction`, `SetIntelligentSwitchingAction`, `SetCompanionCameraAction`, `ClearCompanionCamerasAction` |
 

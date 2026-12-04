@@ -15,7 +15,7 @@ public class QsysQrc : QsysDsp
     public const int UnknownControlErrorCode = 8;
     public const int LogonRequiredErrorCode = 10;
     public const int MaxLogonAttempts = 2;
-    public const string RejectedIssueKey = "rejected-request";
+    public const string RecallSnapshotAction = "recall snapshot";
     public const string UnreadableReplyIssueKey = "unreadable-reply";
     public static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(5);
 
@@ -99,8 +99,8 @@ public class QsysQrc : QsysDsp
 
     private readonly record struct Resolution(ComponentControl? Split, bool AwaitsComponentList);
 
-    private sealed record QrcSet(string ControlName, ComponentControl? Split, JsonObject Fields, string Subject, long Sequence,
-        long MadeAt, TimeSpan Lifetime, string? TriggerId)
+    private sealed record QrcSet(string ControlName, ComponentControl? Split, JsonObject Fields, string Subject, ControlCommand Control,
+        long Sequence, long MadeAt, TimeSpan Lifetime, string? TriggerId)
     {
         public string HeldFor { get; init; } = string.Empty;
     }
@@ -141,7 +141,7 @@ public class QsysQrc : QsysDsp
             return;
         }
         var position = Math.Round(percentage / PercentScale, PositionDecimals);
-        SendSet(NewSet(controlName, null, new JsonObject { [PositionField] = position }, controlName));
+        SendSet(NewSet(controlName, null, new JsonObject { [PositionField] = position }, controlName, new ControlCommand(SetAction, controlName)));
     }
 
     public override void SetAudioMute(string controlName, MuteState muteState)
@@ -153,7 +153,7 @@ public class QsysQrc : QsysDsp
             return;
         }
         var value = muteState == MuteState.On ? MutedValue : UnmutedValue;
-        SendSet(NewSet(controlName, null, new JsonObject { [ValueField] = value }, controlName));
+        SendSet(NewSet(controlName, null, new JsonObject { [ValueField] = value }, controlName, new ControlCommand(SetAction, controlName)));
     }
 
     public override void SetValue(string controlName, string value)
@@ -164,14 +164,14 @@ public class QsysQrc : QsysDsp
                 LogWarning("Not setting {ControlName} to {Value}: a QRC control name is <component>.<control>", controlName, value);
             return;
         }
-        SendSet(NewSet(controlName, null, new JsonObject { [ValueField] = value }, controlName));
+        SendSet(NewSet(controlName, null, new JsonObject { [ValueField] = value }, controlName, new ControlCommand(SetAction, controlName)));
     }
 
     public override void RecallSnapshot(string name, int snapshot)
     {
         var load = $"{SnapshotLoadControlPrefix}{snapshot}";
         SendSet(NewSet($"{name}{ComponentSeparator}{load}", new ComponentControl(name, load),
-            new JsonObject { [ValueField] = SnapshotLoadValue }, $"{name} snapshot {snapshot}"));
+            new JsonObject { [ValueField] = SnapshotLoadValue }, $"{name} snapshot {snapshot}", new ControlCommand(RecallSnapshotAction, $"{name} {snapshot}")));
     }
 
     public override Task Reinitialise(CancellationToken token = default)
@@ -349,7 +349,7 @@ public class QsysQrc : QsysDsp
         bool logonFailing;
         lock (_lock)
             logonFailing = _logonFailing;
-        if (!logonFailing)
+        if (!logonFailing && reply[ErrorField] is not JsonObject)
             CommunicationState = CommunicationState.Okay;
 
         switch (reply[MethodField]?.ToString())
@@ -364,7 +364,7 @@ public class QsysQrc : QsysDsp
                     LogWarning("A change group poll from the Core has no list of changes: {Message}", message);
                 return;
             case null:
-                HandleReply(reply, message);
+                HandleReply(reply, message, logonFailing);
                 return;
             default:
                 LogWarning("Unrecognised notification from the Core: {Message}", message);
@@ -372,7 +372,7 @@ public class QsysQrc : QsysDsp
         }
     }
 
-    private void HandleReply(JsonObject reply, string message)
+    private void HandleReply(JsonObject reply, string message, bool logonFailing)
     {
         var request = reply[IdField] is JsonValue idValue && idValue.TryGetValue<int>(out var id) ? Answered(id) : null;
         using (Trigger.Resume(request?.TriggerId))
@@ -380,8 +380,7 @@ public class QsysQrc : QsysDsp
         {
             if (reply[ErrorField] is JsonObject error)
             {
-                Audit.RecordOutcome(request?.TriggerId, AuditOutcomeKind.Rejected, Name, message);
-                HandleError(request, error, message);
+                HandleError(request, error, message, logonFailing);
                 return;
             }
             if (request != null && request.Method != LogonMethod)
@@ -421,42 +420,66 @@ public class QsysQrc : QsysDsp
         }
     }
 
-    private void HandleError(QrcRequest? request, JsonObject error, string message)
+    private void HandleError(QrcRequest? request, JsonObject error, string message, bool logonFailing)
     {
         int? code = error[CodeField] is JsonValue codeValue && codeValue.TryGetValue<int>(out var number) ? number : null;
+        if (request?.Method == StatusGetMethod)
+            StatusAnswered();
+        if (logonFailing && request?.Method != LogonMethod && code != LogonRequiredErrorCode)
+        {
+            if (request?.Method == GetComponentsMethod)
+                ForgetComponentListRequest(request);
+            LogWarning("The Core sent an error while the logon is failing: {Message}", message);
+            Audit.RecordOutcome(request?.TriggerId, AuditOutcomeKind.Rejected, Name, message);
+            return;
+        }
         switch (request?.Method)
         {
             case LogonMethod when code == LogonRequiredErrorCode:
                 RetryLogon(message);
+                RecordRejection(request, message);
                 return;
             case LogonMethod:
                 RefuseLogon($"The Core refused the logon as {_username}: {message}");
+                RecordRejection(request, message);
                 return;
             case not null when code == LogonRequiredErrorCode:
-                if (request.Method == StatusGetMethod)
-                    StatusAnswered();
                 LogOnAgain(request, message);
-                return;
-            case StatusGetMethod:
-                StatusAnswered();
-                RaiseMomentaryIssue($"The Core rejected the status request: {message}", RejectedIssueKey, IssueSeverity.Minor, EscalateAfterRepeats);
+                RecordRejection(request, message);
                 return;
             case AddComponentControlMethod:
             case ComponentSetMethod when code is UnknownComponentErrorCode or UnknownControlErrorCode:
                 foreach (var controlName in request.Controls)
                     Controls.ShowBadControl(controlName, $"{BadControlIssuePrefix}{controlName}", $"The Core rejected the control {controlName}: {message}");
+                RecordRejection(request, message);
+                return;
+            case ComponentSetMethod:
+                ReportCommandRejected(request.TriggerId, request.Set!.Control, message);
                 return;
             case GetComponentsMethod:
                 ComponentListFailed(request, $"The Core rejected {GetComponentsMethod}: {message}");
+                RecordRejection(request, message);
+                return;
+            case StatusGetMethod:
+                ReportReadRejected(request.TriggerId, StatusGetMethod, message);
                 return;
             case null:
-                RaiseMomentaryIssue($"The Core sent an error for no request it was sent: {message}", RejectedIssueKey, IssueSeverity.Minor, EscalateAfterRepeats);
+                ReportRejected(null, Name, "a request no longer awaiting a reply", message);
                 return;
             default:
-                RaiseMomentaryIssue($"The Core rejected {request.Method} on {request.Subject}: {message}", RejectedIssueKey,
-                    IssueSeverity.Minor, EscalateAfterRepeats);
+                ReportReadRejected(request.TriggerId, $"{request.Method} on {request.Subject}", message);
                 return;
         }
+    }
+
+    private void RecordRejection(QrcRequest request, string message)
+    {
+        bool logonFailing;
+        lock (_lock)
+            logonFailing = _logonFailing;
+        if (!logonFailing)
+            CommunicationState = CommunicationState.Okay;
+        Audit.RecordOutcome(request.TriggerId, AuditOutcomeKind.Rejected, Name, message);
     }
 
     private void SetAnswered(QrcRequest request, JsonNode? result, string message)
@@ -467,7 +490,7 @@ public class QsysQrc : QsysDsp
                 Controls.ShowBadControl(controlName, $"{BadControlIssuePrefix}{controlName}", $"The Core doesn't know the control {controlName}: {message}");
             return;
         }
-        ResolveIssue(RejectedIssueKey);
+        ReportCommandAccepted(request.Set!.Control);
         foreach (var controlName in request.Controls)
             Controls.ControlReported(controlName);
     }
@@ -823,6 +846,15 @@ public class QsysQrc : QsysDsp
         }
     }
 
+    private void ForgetComponentListRequest(QrcRequest request)
+    {
+        lock (_lock)
+        {
+            if (_componentListId == request.Id)
+                _componentListId = null;
+        }
+    }
+
     private void ComponentListFailed(QrcRequest request, string problem)
     {
         lock (_lock)
@@ -869,8 +901,8 @@ public class QsysQrc : QsysDsp
         _ => false
     };
 
-    private QrcSet NewSet(string controlName, ComponentControl? split, JsonObject fields, string subject) =>
-        new(controlName, split, fields, subject, Interlocked.Increment(ref _nextSequence), TimeProvider.GetTimestamp(),
+    private QrcSet NewSet(string controlName, ComponentControl? split, JsonObject fields, string subject, ControlCommand control) =>
+        new(controlName, split, fields, subject, control, Interlocked.Increment(ref _nextSequence), TimeProvider.GetTimestamp(),
             TimeSpan.FromSeconds(CoreClient.QueueTimeoutFor(WaitsForAReconnect())), Trigger.Id);
 
     private bool WaitsForAReconnect() =>

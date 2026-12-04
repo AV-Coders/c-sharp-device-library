@@ -365,21 +365,73 @@ public class SonySimpleIPControlTest
     }
 
     [Fact]
-    public void HandleResponse_RejectedControlRaisesAMomentaryIssueThatEscalates()
+    public void HandleResponse_RejectedControlRaisesOneMajorIssueForThatCommand()
     {
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 2; i++)
         {
             _sonyTv.SetVolume(50);
             Feed("*SAVOLUFFFFFFFFFFFFFFFF\n");
         }
 
+        var issue = Assert.Single(_sonyTv.GetOngoingIssues());
+        Assert.Equal("rejected-command:volume", issue.Key);
+        Assert.Equal(IssueSeverity.Major, issue.Severity);
+        Assert.Equal("Test display rejected volume with FFFFFFFFFFFFFFFF", issue.Message);
         Assert.Equal(CommunicationState.Degraded, _sonyTv.CommunicationState);
-        Assert.Contains(_sonyTv.GetIssues(), i => i.Key == "rejected-VOLU" && i.Status == IssueStatus.Momentary && i.OccurrenceCount == 3);
-        Assert.Contains(_sonyTv.GetOngoingIssues(), i => i.Key == "rejected-VOLU");
+    }
+
+    [Fact]
+    public void HandleResponse_AnotherControlPassingLeavesTheRejectionOpen()
+    {
+        _sonyTv.SetVolume(50);
+        Feed("*SAVOLUFFFFFFFFFFFFFFFF\n");
+
+        _sonyTv.SetVideoMute(MuteState.Off);
+        Feed("*SAPMUT0000000000000000\n");
+        _sonyTv.QueryStatus();
+        Feed("*SAPOWR0000000000000001\n");
+
+        Assert.Contains(_sonyTv.GetOngoingIssues(), i => i.Key == "rejected-command:volume");
+        Assert.Equal(CommunicationState.Degraded, _sonyTv.CommunicationState);
+    }
+
+    [Fact]
+    public void HandleResponse_TheSameControlPassingResolvesTheRejection()
+    {
+        _sonyTv.SetVolume(50);
+        Feed("*SAVOLUFFFFFFFFFFFFFFFF\n");
 
         _sonyTv.SetVolume(50);
         Feed("*SAVOLU0000000000000000\n");
-        Assert.DoesNotContain(_sonyTv.GetOngoingIssues(), i => i.Key == "rejected-VOLU");
+
+        Assert.DoesNotContain(_sonyTv.GetOngoingIssues(), i => i.Key == "rejected-command:volume");
+        Assert.Equal(CommunicationState.Okay, _sonyTv.CommunicationState);
+    }
+
+    // Invented in the shape of the not-applicable answers above; not captured.
+    private const string InventedIrccNotApplicable = "*SAIRCCFFFFFFFFFFFFFFFF\n";
+
+    [Fact]
+    public void HandleResponse_RejectedRemoteButtonIsKeyedByTheButton()
+    {
+        _sonyTv.SendIRCode(RemoteButton.Home);
+        Feed(InventedIrccNotApplicable);
+
+        Assert.Contains(_sonyTv.GetOngoingIssues(), i => i.Key == "rejected-command:remote button Home");
+    }
+
+    [Fact]
+    public void HandleResponse_RejectedEnquiryRaisesNothingAndSetsOkay()
+    {
+        Feed("*SNINPT0000000000000000\n");
+        _mockClient.Setup(client => client.Send(It.IsAny<string>())).Throws(new IOException("Oh No!"));
+        _sonyTv.SetVolume(50);
+        Assert.Equal(CommunicationState.Error, _sonyTv.CommunicationState);
+
+        Feed("*SACHNNNNNNNNNNNNNNNNNN\n");
+
+        Assert.Equal(CommunicationState.Okay, _sonyTv.CommunicationState);
+        Assert.DoesNotContain(_sonyTv.GetIssues(), i => i.Key.StartsWith("rejected"));
     }
 
     [Fact]
@@ -853,7 +905,7 @@ public class SonySimpleIPControlTest
         Feed("*SAINPTNNNNNNNNNNNNNNNN\n");
 
         Assert.Empty(_sonyTv.UnsupportedCommands);
-        Assert.Contains(_sonyTv.GetIssues(), i => i.Key == "rejected-INPT");
+        Assert.Contains(_sonyTv.GetOngoingIssues(), i => i.Key == "rejected-command:input");
 
         TurnOn();
         Assert.Equal(1, Sent("*SEINPT"));
@@ -902,7 +954,7 @@ public class SonySimpleIPControlTest
         Assert.True(tv.ExternalAudio);
         Assert.NotEmpty(tv.UnsupportedCommands);
         Assert.Equal("10.0", tv.Channel);
-        Assert.Contains(tv.GetOngoingIssues(), i => i.Key == "rejected-PMUT");
+        Assert.Contains(tv.GetOngoingIssues(), i => i.Key == "rejected-command:video mute");
         client.ClearSent();
         int restartsBefore = tv.RestartCount;
 
@@ -914,7 +966,7 @@ public class SonySimpleIPControlTest
         Assert.Equal(string.Empty, tv.Channel);
         Assert.Equal(string.Empty, channelRaised);
         Assert.DoesNotContain(tv.Details, d => d.Label is "Audio" or "Channel" or "Unsupported Commands");
-        Assert.DoesNotContain(tv.GetOngoingIssues(), i => i.Key.StartsWith("rejected-"));
+        Assert.Contains(tv.GetOngoingIssues(), i => i.Key == "rejected-command:video mute");
         Assert.Equal(restartsBefore + 1, tv.RestartCount);
         Assert.Empty(client.Sent);
     }

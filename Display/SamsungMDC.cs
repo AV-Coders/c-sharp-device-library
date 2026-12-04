@@ -81,9 +81,11 @@ public class SamsungMdc : Display
     private static readonly MdcRead[] OffReads = [SerialRead, SoftwareVersionRead, ModelRead, ErrorStatusRead, PanelOnTimeRead];
 
     private readonly object _readsLock = new();
+    private readonly object _sendLock = new();
     private readonly HashSet<MdcRead> _owedIdentity = [..IdentityReads];
     private readonly Dictionary<MdcRead, int> _missedReplies = new();
     private readonly SentCommandTracker<MdcRead> _sent;
+    private readonly SentCommandTracker<MdcCommand> _commands;
     private bool _volumePollPending;
     private bool _errorStatusUnsupported;
     private bool _panelOnTimeUnsupported;
@@ -101,6 +103,7 @@ public class SamsungMdc : Display
         _displayId = displayId;
         CommunicationClient.ResponseByteHandlers += HandleResponse;
         _sent = new SentCommandTracker<MdcRead>(CommandSpacing, TimeProvider);
+        _commands = new SentCommandTracker<MdcCommand>(CommandSpacing, TimeProvider);
         _muteDictionary = new Dictionary<MuteState, byte>
         {
             { MuteState.On, 0x01 },
@@ -136,7 +139,7 @@ public class SamsungMdc : Display
         }
 
         PollSent();
-        SendByteArray(_pollPowerCommand);
+        SendPoll(PowerControlCommand, _pollPowerCommand);
         if (PowerState == PowerState.Off)
         {
             await ReadWhileOff(token);
@@ -146,15 +149,15 @@ public class SamsungMdc : Display
             return;
 
         await Task.Delay(CommandSpacing, TimeProvider, token);
-        SendByteArray(_pollInputCommand);
+        SendPoll(InputControlCommand, _pollInputCommand);
         await Task.Delay(CommandSpacing, TimeProvider, token);
         if (_volumePollPending)
             RaiseMomentaryIssue("The volume poll was not answered", key: UnansweredVolumeIssueKey,
                 escalateAfter: 3);
         _volumePollPending = true;
-        SendByteArray(_pollVolumeCommand);
+        SendPoll(VolumeControlCommand, _pollVolumeCommand);
         await Task.Delay(CommandSpacing, TimeProvider, token);
-        SendByteArray(_pollMuteCommand);
+        SendPoll(MuteControlCommand, _pollMuteCommand);
     }
 
     private async Task ReadWhileOff(CancellationToken token)
@@ -237,6 +240,15 @@ public class SamsungMdc : Display
         SendByteArray([..query, GenerateChecksum(query)]);
     }
 
+    private void SendPoll(byte command, byte[] poll)
+    {
+        lock (_sendLock)
+        {
+            _commands.Add(new MdcCommand(command, null));
+            SendByteArray(poll);
+        }
+    }
+
     private void SendByteArray(byte[] bytes)
     {
         try
@@ -255,7 +267,11 @@ public class SamsungMdc : Display
         byte[] commandWithoutChecksum = [Header, PowerControlCommand, _displayId, DataLength1, data];
         byte[] commandWithChecksum =
             [Header, PowerControlCommand, _displayId, DataLength1, data, GenerateChecksum(commandWithoutChecksum)];
-        SendByteArray(commandWithChecksum);
+        lock (_sendLock)
+        {
+            _commands.Add(new MdcCommand(PowerControlCommand, new ControlCommand(PowerAction)));
+            SendByteArray(commandWithChecksum);
+        }
     }
 
     protected override void DoPowerOn() => PowerCommand(0x01);
@@ -332,6 +348,7 @@ public class SamsungMdc : Display
             }
 
             CommunicationState = CommunicationState.Okay;
+            ProcessAcceptance(response[CommandIndex]);
 
             switch (response[CommandIndex])
             {
@@ -389,6 +406,16 @@ public class SamsungMdc : Display
         }
     }
 
+    private void ProcessAcceptance(byte command)
+    {
+        var sent = _commands.TakeReply(tracked => tracked.Command == command);
+        if (sent?.Command.Control is not { } control)
+            return;
+        using (Trigger.Resume(sent.TriggerId))
+        using (PushProperties())
+            ReportCommandAccepted(control);
+    }
+
     private void ProcessReadReply(byte[] response)
     {
         byte command = response[CommandIndex];
@@ -430,9 +457,29 @@ public class SamsungMdc : Display
                 ProcessReadNak(response);
                 break;
             default:
-                ReportRejected(null, "The display", $"command 0x{response[CommandIndex]:X2}", Convert.ToHexString(response));
+                ProcessCommandNak(response);
                 break;
         }
+    }
+
+    private void ProcessCommandNak(byte[] response)
+    {
+        byte command = response[CommandIndex];
+        string raw = Convert.ToHexString(response);
+        var sent = _commands.TakeReply(tracked => tracked.Command == command);
+        if (sent == null)
+        {
+            ReportRejected(null, "The display", $"command 0x{command:X2}", raw);
+            return;
+        }
+        if (sent.Command.Control is { } control)
+        {
+            using (Trigger.Resume(sent.TriggerId))
+            using (PushProperties())
+                ReportCommandRejected(sent.TriggerId, control, raw);
+            return;
+        }
+        ReportReadRejected(sent.TriggerId, $"0x{command:X2}", raw);
     }
 
     private void ProcessReadNak(byte[] response)
@@ -566,23 +613,28 @@ public class SamsungMdc : Display
     private bool IsFromThisDisplay(byte[] response) =>
         _displayId > LastSingleDisplayId || response[DisplayIdIndex] == _displayId;
 
-    private void sendCommandWithOneDataLength(byte command, byte data)
+    private void sendCommandWithOneDataLength(byte command, byte data, string action)
     {
         byte[] commandWithoutChecksum = [Header, command, _displayId, DataLength1, data];
         byte[] commandWithChecksum =
             [Header, command, _displayId, DataLength1, data, GenerateChecksum(commandWithoutChecksum)];
-        SendByteArray(commandWithChecksum);
+        lock (_sendLock)
+        {
+            _commands.Add(new MdcCommand(command, new ControlCommand(action)));
+            SendByteArray(commandWithChecksum);
+        }
     }
 
-    protected override void DoSetInput(Input input) => sendCommandWithOneDataLength(InputControlCommand, InputDictionary[input]);
+    protected override void DoSetInput(Input input) => sendCommandWithOneDataLength(InputControlCommand, InputDictionary[input], InputAction);
 
-    protected override void DoSetVolume(int volume) => sendCommandWithOneDataLength(VolumeControlCommand, (byte)volume);
+    protected override void DoSetVolume(int volume) => sendCommandWithOneDataLength(VolumeControlCommand, (byte)volume, VolumeAction);
 
-    protected override void DoSetAudioMute(MuteState state) => sendCommandWithOneDataLength(MuteControlCommand, _muteDictionary[state]);
+    protected override void DoSetAudioMute(MuteState state) => sendCommandWithOneDataLength(MuteControlCommand, _muteDictionary[state], MuteAction);
     
     protected override void HandleConnectionState(ConnectionState connectionState)
     {
         _sent.Clear();
+        _commands.Clear();
         if (connectionState != ConnectionState.Connected)
             return;
         lock (_readsLock)
@@ -596,4 +648,6 @@ public class SamsungMdc : Display
     }
 
     private sealed record MdcRead(string Name, byte Command, string IssueKey, string[] Labels);
+
+    private sealed record MdcCommand(byte Command, ControlCommand? Control);
 }

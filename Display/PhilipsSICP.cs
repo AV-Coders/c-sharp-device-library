@@ -123,7 +123,6 @@ public class PhilipsSICP : Display
             return;
         }
 
-        CommunicationState = CommunicationState.Okay;
         byte code = response[CommandIndex];
         if (code == CommunicationControl)
         {
@@ -131,7 +130,8 @@ public class PhilipsSICP : Display
             return;
         }
 
-        var sent = _sent.TakeReply(command => !command.IsSet && command.Data[0] == code);
+        CommunicationState = CommunicationState.Okay;
+        var sent = _sent.TakeReply(command => command.Control == null && command.Data[0] == code);
         using (Trigger.Resume(sent?.TriggerId))
         {
             if (sent?.Command.Read is { } read)
@@ -187,7 +187,8 @@ public class PhilipsSICP : Display
         switch (response[DataIndex])
         {
             case Acknowledged:
-                _sent.TakeReply(command => command.IsSet);
+                CommunicationState = CommunicationState.Okay;
+                ProcessAcceptance();
                 break;
             case NotAcknowledged:
             case NotAvailable:
@@ -196,22 +197,43 @@ public class PhilipsSICP : Display
         }
     }
 
+    private void ProcessAcceptance()
+    {
+        var sent = _sent.TakeReply(command => command.Control != null);
+        if (sent?.Command.Control is not { } control)
+            return;
+        using (Trigger.Resume(sent.TriggerId))
+        using (PushProperties())
+            ReportCommandAccepted(control);
+    }
+
     private void ProcessRejection(byte[] response)
     {
         var sent = _sent.TakeError();
         if (sent == null)
         {
+            CommunicationState = CommunicationState.Okay;
             LogWarning("The display did not accept a command: {Response}", Convert.ToHexString(response));
             return;
         }
 
+        if (sent.Command.Control is { } control)
+        {
+            using (Trigger.Resume(sent.TriggerId))
+            using (PushProperties())
+                ReportCommandRejected(sent.TriggerId, control, Convert.ToHexString(response));
+            return;
+        }
+
+        if (sent.Command.Read is not { } read)
+        {
+            ReportReadRejected(sent.TriggerId, Convert.ToHexString(sent.Command.Data), Convert.ToHexString(response));
+            return;
+        }
+
+        CommunicationState = CommunicationState.Okay;
         using (Trigger.Resume(sent.TriggerId))
         {
-            if (sent.Command.Read is not { } read)
-            {
-                ReportRejected(sent.TriggerId, "The display", $"the command {Convert.ToHexString(sent.Command.Data)}", Convert.ToHexString(response));
-                return;
-            }
             Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{Convert.ToHexString(sent.Command.Data)} answered {Convert.ToHexString(response)}");
             if (response[DataIndex] == NotAcknowledged)
             {
@@ -389,9 +411,9 @@ public class PhilipsSICP : Display
         CountMissedReplies();
     }
 
-    private void Query(byte[] data, PhilipsRead? read = null) => Send(new PhilipsCommand(data, false, read), PollGroup);
+    private void Query(byte[] data, PhilipsRead? read = null) => Send(new PhilipsCommand(data, null, read), PollGroup);
 
-    private void Send(byte[] data) => Send(new PhilipsCommand(data, true, null), _groupId);
+    private void Send(byte[] data, string action) => Send(new PhilipsCommand(data, new ControlCommand(action), null), _groupId);
 
     private void Send(PhilipsCommand command, byte groupId)
     {
@@ -432,30 +454,30 @@ public class PhilipsSICP : Display
 
     protected override void DoPowerOn()
     {
-        Send([0x18, 0x02]);
+        Send([0x18, 0x02], PowerAction);
     }
 
     protected override void DoPowerOff()
     {
-        Send([0x18, 0x01]);
+        Send([0x18, 0x01], PowerAction);
     }
 
     protected override void DoSetInput(Input input)
     {
-        Send([0xAC, InputMap[input], 0x00, 0x01, 0x00]);
+        Send([0xAC, InputMap[input], 0x00, 0x01, 0x00], InputAction);
     }
 
     protected override void DoSetVolume(int percentage)
     {
-        Send([0x44, (byte)percentage, (byte)percentage]);
+        Send([0x44, (byte)percentage, (byte)percentage], VolumeAction);
     }
 
     protected override void DoSetAudioMute(MuteState state)
     {
-        Send([0x47, (byte)(state == MuteState.On ? 0x01 : 0x00)]);
+        Send([0x47, (byte)(state == MuteState.On ? 0x01 : 0x00)], MuteAction);
     }
 
     private sealed record PhilipsRead(string Name, byte[] Data, string IssueKey, string Label);
 
-    private sealed record PhilipsCommand(byte[] Data, bool IsSet, PhilipsRead? Read);
+    private sealed record PhilipsCommand(byte[] Data, ControlCommand? Control, PhilipsRead? Read);
 }

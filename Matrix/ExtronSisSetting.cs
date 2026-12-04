@@ -64,7 +64,7 @@ public abstract partial class ExtronSisMatrix
         }
 
         public void Send(ExtronSisSetting setting, string code) =>
-            matrix.Send(new ExtronSisCommand(setting.Set(code), setting.Read.ReplyTag));
+            matrix.Send(new ExtronSisCommand(setting.Set(code), setting.Read.ReplyTag, Control: new ControlCommand(SetSettingAction, setting.Read.Label)));
 
         public void Handle(ExtronSisSetting setting, string reply, string value)
         {

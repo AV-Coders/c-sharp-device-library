@@ -4,7 +4,6 @@ namespace AVCoders.Camera;
 
 public class SonyVisca : CameraBase, IDisposable
 {
-    public const string PowerAction = "power";
     public const string ZoomAction = "zoom";
     public const string PanTiltAction = "pan/tilt";
     public const string FocusAction = "focus";

@@ -889,7 +889,7 @@ public class TrippLitePduTest : TrippLitePduFixture
     }
 
     [Fact]
-    public async Task PowerOn_WithACommandRefusedByErrorStatus_ShowsTheRawStatusAndDoesNotChangeTheState()
+    public async Task PowerOn_WithACommandRefusedByErrorStatus_RaisesOneMajorIssueForThatCommandAndDoesNotChangeTheState()
     {
         StubHealthyAtsPdu();
         MockClient.Setup(c => c.Walk(OutletStateColumn))
@@ -902,8 +902,55 @@ public class TrippLitePduTest : TrippLitePduFixture
         outlet.PowerOn();
 
         Assert.Equal(PowerState.Off, outlet.PowerState);
-        Assert.Contains(pdu.GetIssues(), issue => issue.Key == "unacknowledged-command" && issue.Message ==
-            "The power on command for outlet Load 1 was answered with error status NoAccess (6), index 1");
+        var issue = Assert.Single(pdu.GetOngoingIssues());
+        Assert.Equal(("rejected-command:power outlet 1.1", IssueSeverity.Major), (issue.Key, issue.Severity));
+        Assert.Equal("Test PDU rejected power outlet 1.1 with error status NoAccess (6), index 1", issue.Message);
+        Assert.Equal(CommunicationState.Degraded, pdu.CommunicationState);
+        Assert.DoesNotContain(pdu.GetIssues(), issue => issue.Key == "unacknowledged-command");
+    }
+
+    [Fact]
+    public async Task ARejectedCommand_StaysOpenWhenAnotherCommandIsAccepted()
+    {
+        StubHealthyAtsPdu();
+        var pdu = await CreateInitialisedPdu();
+        var outlet = (TrippLiteOutlet)pdu.Outlets[0];
+        MockClient.Setup(c => c.Set($"{OutletCommandOidPrefix}1", It.IsAny<int>())).Returns(new SnmpReply([], ErrorCode.NoAccess, 1));
+        outlet.PowerOn();
+
+        ((TrippLiteOutlet)pdu.Outlets[1]).PowerOn();
+        MockClient.Setup(c => c.Set($"{OutletCommandOidPrefix}1", It.IsAny<int>())).Returns(SnmpResult(new Integer32(0)));
+        outlet.Reboot();
+
+        Assert.Equal("rejected-command:power outlet 1.1", Assert.Single(pdu.GetOngoingIssues()).Key);
+    }
+
+    [Fact]
+    public async Task ARejectedCommand_ResolvesWhenTheSameCommandIsAccepted()
+    {
+        StubHealthyAtsPdu();
+        var pdu = await CreateInitialisedPdu();
+        var outlet = (TrippLiteOutlet)pdu.Outlets[0];
+        MockClient.Setup(c => c.Set($"{OutletCommandOidPrefix}1", It.IsAny<int>())).Returns(new SnmpReply([], ErrorCode.NoAccess, 1));
+        outlet.PowerOn();
+
+        MockClient.Setup(c => c.Set($"{OutletCommandOidPrefix}1", It.IsAny<int>())).Returns(SnmpResult(new Integer32(0)));
+        outlet.PowerOff();
+
+        Assert.Empty(pdu.GetOngoingIssues());
+        Assert.Equal(CommunicationState.Okay, pdu.CommunicationState);
+    }
+
+    [Fact]
+    public async Task ARejectedCycle_IsKeyedByTheCycleAction()
+    {
+        StubHealthyAtsPdu();
+        var pdu = await CreateInitialisedPdu();
+        MockClient.Setup(c => c.Set(It.IsAny<string>(), It.IsAny<int>())).Returns(new SnmpReply([], ErrorCode.NoAccess, 1));
+
+        pdu.Outlets[1].Reboot();
+
+        Assert.Equal("rejected-command:cycle outlet 1.2", Assert.Single(pdu.GetOngoingIssues()).Key);
     }
 }
 

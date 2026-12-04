@@ -110,7 +110,6 @@ public class QsysEcp : QsysDsp
     public const string ChangeGroupsIssueKey = "change-groups";
     public const string BadChangeGroupIssueKey = "bad-change-group";
     public const string BadCommandIssueKey = "bad-command";
-    public const string ReadOnlyIssueKey = "read-only-control";
     public const string ConnectionClosedIssueKey = "connection-closed";
     public const string CoreManagerIssueKey = "core-manager";
 
@@ -163,6 +162,9 @@ public class QsysEcp : QsysDsp
     private readonly object _metersLock = new();
     private readonly Regex _responseParser;
     private readonly Regex _badIdParser;
+    private readonly Regex _readOnlyParser = new("^[a-z_]+\\s\"([^\"]*)\"", RegexOptions.None, RegexTimeout);
+    private readonly Dictionary<string, string?> _setsAwaitingReply = new();
+    private readonly object _setsLock = new();
     private readonly Regex _statusParser = new("^sr \"(?<design>[^\"]*)\" \"(?<id>[^\"]*)\" (?<primary>[01]) (?<active>[01])$", RegexOptions.None, RegexTimeout);
     private readonly Regex _meterTokenParser = new("\"(?<quoted>[^\"]*)\"|(?<bare>[^ ]+)", RegexOptions.None, RegexTimeout);
 
@@ -238,24 +240,27 @@ public class QsysEcp : QsysDsp
                         break;
                     case BadIdReply:
                         HandleBadId(line);
+                        CommunicationState = CommunicationState.Okay;
                         break;
                     case BadCommandReply:
                         RaiseMomentaryIssue($"The Core rejected a command as invalid: {line}",
                             BadCommandIssueKey, IssueSeverity.Minor, EscalateAfterRepeats);
+                        CommunicationState = CommunicationState.Okay;
                         break;
                     case ControlReadOnlyReply:
                     case CoreReadOnlyReply:
-                        RaiseMomentaryIssue($"The Core rejected a change to a read-only control: {line}",
-                            ReadOnlyIssueKey, IssueSeverity.Minor, EscalateAfterRepeats);
+                        HandleReadOnly(line);
                         break;
                     case CoreNotActiveReply:
                         RaiseOngoingIssue(CoreStandbyIssueKey, $"{StandbyCoreMessage}: {line}", IssueSeverity.Critical);
                         break;
                     case BadChangeGroupReply:
                         HandleBadChangeGroup(line);
+                        CommunicationState = CommunicationState.Okay;
                         break;
                     case TooManyChangeGroupsReply:
                         HandleTooManyChangeGroups(line);
+                        CommunicationState = CommunicationState.Okay;
                         break;
                     case LoginRequiredReply:
                     case LoginFailedReply:
@@ -335,6 +340,22 @@ public class QsysEcp : QsysDsp
         Controls.ShowBadControl(controlName, $"{BadControlIssuePrefix}{controlName}", $"Invalid named control {controlName}: {line}");
     }
 
+    private void HandleReadOnly(string line)
+    {
+        var readOnly = _readOnlyParser.Match(line);
+        if (!readOnly.Success)
+        {
+            ReportRejected(null, Name, "a control set", line);
+            return;
+        }
+
+        string controlName = readOnly.Groups[1].Value;
+        string? triggerId;
+        lock (_setsLock)
+            _setsAwaitingReply.Remove(controlName, out triggerId);
+        ReportCommandRejected(triggerId, SetCommand(controlName), line);
+    }
+
     private void HandleBadChangeGroup(string line)
     {
         RaiseMomentaryIssue($"The Core does not recognise a change group: {line}", BadChangeGroupIssueKey);
@@ -396,7 +417,11 @@ public class QsysEcp : QsysDsp
             var mute = Controls.FindMute(controlName);
             var text = Controls.FindString(controlName);
             ResolveIssue(BadCommandIssueKey);
-            ResolveIssue(ReadOnlyIssueKey);
+            bool answersASet;
+            lock (_setsLock)
+                answersASet = _setsAwaitingReply.Remove(controlName);
+            if (answersASet)
+                ReportCommandAccepted(SetCommand(controlName));
 
             if (gain != null) // Eg:cv "Zone 1 BGM Gain" "-6.40dB" -6.4 0.989744
                 gain.SetVolumeFromPercentage(double.Parse(match.Groups[5].Value) * 100);
@@ -427,6 +452,8 @@ public class QsysEcp : QsysDsp
             AddEvent(EventType.Connection, connectionState.ToString());
             ResetUnansweredStatus();
             _designId = null;
+            lock (_setsLock)
+                _setsAwaitingReply.Clear();
             if (connectionState == ConnectionState.Connected)
             {
                 BuildChangeGroups();
@@ -823,7 +850,7 @@ public class QsysEcp : QsysDsp
                 LogWarning("Not setting the blank level control name \"{ControlName}\" to {Percentage}", gainName, percentage);
             return;
         }
-        CommunicationClient.Send($"csp \"{gainName}\" {Math.Round((double)percentage / 100, 2)}\n");
+        SendSet(gainName, $"csp \"{gainName}\" {Math.Round((double)percentage / 100, 2)}\n");
     }
 
     public override void SetAudioMute(string muteName, MuteState state)
@@ -834,7 +861,7 @@ public class QsysEcp : QsysDsp
                 LogWarning("Not setting the blank mute control name \"{ControlName}\" to {State}", muteName, state);
             return;
         }
-        CommunicationClient.Send($"css \"{muteName}\" {_muteStateDictionary[state]}\n");
+        SendSet(muteName, $"css \"{muteName}\" {_muteStateDictionary[state]}\n");
     }
 
     public override void SetValue(string stringName, string value)
@@ -845,8 +872,19 @@ public class QsysEcp : QsysDsp
                 LogWarning("Not setting the blank string control name \"{ControlName}\" to {Value}", stringName, value);
             return;
         }
-        CommunicationClient.Send($"css \"{stringName}\" {value}\n");
+        SendSet(stringName, $"css \"{stringName}\" {value}\n");
     }
+
+    private void SendSet(string controlName, string command)
+    {
+        lock (_setsLock)
+        {
+            _setsAwaitingReply[controlName] = Trigger.Id;
+            CommunicationClient.Send(command);
+        }
+    }
+
+    private static ControlCommand SetCommand(string controlName) => new(SetAction, controlName);
 
     public override Task Reinitialise(CancellationToken token = default)
     {
@@ -855,7 +893,7 @@ public class QsysEcp : QsysDsp
     }
 
     [Obsolete("This method is deprecated in favor of TriggerPreset")]
-    public void RecallPreset(string controlName) =>CommunicationClient.Send($"csv \"{controlName}\" 1 \n");
+    public void RecallPreset(string controlName) => SendSet(controlName, $"csv \"{controlName}\" 1 \n");
     
     public void TriggerPreset(string controlName) => CommunicationClient.Send($"ct \"{controlName}\"\n");
     

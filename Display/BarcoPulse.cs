@@ -27,6 +27,7 @@ public class BarcoPulse : Display
     public const string PassCodeIssueKey = "pass-code";
     public const string UnreadableReplyIssueKey = "unreadable-reply";
     public const string UnmatchedErrorIssueKey = "unmatched-error";
+    public const string SubscribeAction = "subscribe";
     public static readonly TimeSpan ReplyTimeout = TimeSpan.FromSeconds(5);
 
     public static readonly IReadOnlyDictionary<Input, string> DefaultSources = new Dictionary<Input, string>
@@ -36,8 +37,6 @@ public class BarcoPulse : Display
     }.AsReadOnly();
 
     private const string AccessIssuePrefix = "access-permission-";
-    private const string RejectedIssuePrefix = "rejected-request-";
-    private const int EscalateAfterRepeats = 3;
     private const string MaskedPassCode = "***";
     private const string NoPassCodeNote = "(no pass code is set)";
     private const string PassCodeNote = "(a pass code is set)";
@@ -84,7 +83,11 @@ public class BarcoPulse : Display
         Control
     }
 
-    private sealed record BarcoRequest(int Id, RequestKind Kind, string Subject, string Property);
+    private sealed record BarcoRequest(int Id, RequestKind Kind, string Subject, string Property, ControlCommand? Control);
+
+    private static readonly ControlCommand PowerCommand = new(PowerAction);
+    private static readonly ControlCommand InputCommand = new(InputAction);
+    private static readonly ControlCommand SubscribeCommand = new(SubscribeAction);
 
     public IReadOnlyDictionary<Input, BarcoPulseConnector> Connectors { get; }
 
@@ -134,20 +137,21 @@ public class BarcoPulse : Display
         }
 
         if (_passCode is { } passCode)
-            Send(RequestKind.Authenticate, AuthenticateMethod, new JsonObject { [PassCodeField] = passCode }, AuthenticateMethod, string.Empty);
+            Send(RequestKind.Authenticate, AuthenticateMethod, new JsonObject { [PassCodeField] = passCode }, AuthenticateMethod, string.Empty, null);
         string[] properties = [.._signals.Keys, SystemState, MainSource];
         Send(RequestKind.Subscribe, SubscribeMethod,
-            new JsonObject { [PropertyField] = new JsonArray(properties.Select(property => (JsonNode)property).ToArray()) }, SubscribeMethod, string.Empty);
+            new JsonObject { [PropertyField] = new JsonArray(properties.Select(property => (JsonNode)property).ToArray()) }, SubscribeMethod, string.Empty,
+            SubscribeCommand);
         foreach (var property in properties)
             Read(RequestKind.Read, property);
     }
 
     private void Read(RequestKind kind, string property) =>
-        Send(kind, GetMethod, new JsonObject { [PropertyField] = property }, $"{GetMethod} {property}", property);
+        Send(kind, GetMethod, new JsonObject { [PropertyField] = property }, $"{GetMethod} {property}", property, null);
 
-    private void Send(RequestKind kind, string method, JsonObject? parameters, string subject, string property)
+    private void Send(RequestKind kind, string method, JsonObject? parameters, string subject, string property, ControlCommand? control)
     {
-        var request = new BarcoRequest(Interlocked.Increment(ref _nextId), kind, subject, property);
+        var request = new BarcoRequest(Interlocked.Increment(ref _nextId), kind, subject, property, control);
         var message = new JsonObject { [JsonRpcField] = JsonRpcVersion, [MethodField] = method };
         if (parameters != null)
             message[ParamsField] = parameters;
@@ -252,23 +256,24 @@ public class BarcoPulse : Display
                 break;
             case RequestKind.Subscribe:
             case RequestKind.Control:
-                ClearCommandIssues(request.Subject);
+                ClearCommandIssues(request);
                 break;
             case RequestKind.Read:
                 UpdateProperty(request.Property, message.GetProperty(ResultField), true);
-                ClearCommandIssues(request.Subject);
+                ClearCommandIssues(request);
                 break;
             case RequestKind.Reread:
                 UpdateProperty(request.Property, message.GetProperty(ResultField), false);
-                ClearCommandIssues(request.Subject);
+                ClearCommandIssues(request);
                 break;
         }
     }
 
-    private void ClearCommandIssues(string subject)
+    private void ClearCommandIssues(BarcoRequest request)
     {
-        ResolveIssue($"{AccessIssuePrefix}{subject}");
-        ResolveIssue($"{RejectedIssuePrefix}{subject}");
+        ResolveIssue($"{AccessIssuePrefix}{request.Subject}");
+        if (request.Control is { } control)
+            ReportCommandAccepted(control);
     }
 
     private void HandleError(SentCommand<BarcoRequest>? sent, JsonElement error, string reply)
@@ -280,18 +285,25 @@ public class BarcoPulse : Display
         }
 
         var subject = sent.Command.Subject;
-        Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{subject} answered {reply}");
         if (sent.Command.Kind == RequestKind.Authenticate)
         {
+            Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{subject} answered {reply}");
             PassCodeRefused($"The projector refused the pass code: {reply}");
             return;
         }
 
         if (error.TryGetProperty(CodeField, out var code) && code.TryGetInt32(out var number) && number == AccessPermissionErrorCode)
+        {
+            Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{subject} answered {reply}");
             RaiseOngoingIssue($"{AccessIssuePrefix}{subject}",
                 $"The projector refused {subject} {(_passCode == null ? NoPassCodeNote : PassCodeNote)}: {reply}", IssueSeverity.Critical);
+            if (sent.Command.Kind is RequestKind.Read or RequestKind.Reread)
+                CommunicationState = CommunicationState.Okay;
+        }
+        else if (sent.Command.Control is { } control)
+            ReportCommandRejected(sent.TriggerId, control, reply);
         else
-            RaiseMomentaryIssue($"The projector rejected {subject}: {reply}", $"{RejectedIssuePrefix}{subject}", IssueSeverity.Minor, EscalateAfterRepeats);
+            ReportReadRejected(sent.TriggerId, subject, reply);
 
         if (sent.Command.Kind == RequestKind.Control)
             Read(RequestKind.Reread, sent.Command.Property);
@@ -388,20 +400,20 @@ public class BarcoPulse : Display
     protected override void DoPowerOn()
     {
         AddEvent(EventType.Power, "Sending power on");
-        Send(RequestKind.Control, PowerOnMethod, null, PowerOnMethod, SystemState);
+        Send(RequestKind.Control, PowerOnMethod, null, PowerOnMethod, SystemState, PowerCommand);
     }
 
     protected override void DoPowerOff()
     {
         AddEvent(EventType.Power, "Sending power off");
-        Send(RequestKind.Control, PowerOffMethod, null, PowerOffMethod, SystemState);
+        Send(RequestKind.Control, PowerOffMethod, null, PowerOffMethod, SystemState, PowerCommand);
     }
 
     protected override void DoSetInput(Input input)
     {
         AddEvent(EventType.Input, $"Sending input {input}");
         Send(RequestKind.Control, SetMethod, new JsonObject { [PropertyField] = MainSource, [ValueField] = _sources[input] }, $"{SetMethod} {MainSource}",
-            MainSource);
+            MainSource, InputCommand);
     }
 
     protected override void DoSetVolume(int volume) { }

@@ -41,6 +41,9 @@ public class PjLink : Display
     public const string PasswordIssueKey = "password";
     public const int MissedBannerPollLimit = 2;
     public const int MaxInputNameRetryTicks = 8;
+    public const string FreezeAction = "freeze";
+    public const string SpeakerVolumeAction = "speaker volume";
+    public const string MicrophoneVolumeAction = "microphone volume";
 
     public static readonly Dictionary<Input, int> DefaultInputMap = new ()
     {
@@ -63,6 +66,19 @@ public class PjLink : Display
     private static readonly string[] Class2DiscoveryCommands = ["SNUM", "SVER", "RLMP", "RFIL", "RRES"];
     private static readonly string[] OptionalSetCommands = ["FREZ", "SVOL", "MVOL"];
     private static readonly string[] CoreCommands = ["POWR", "INPT", "AVMT"];
+
+    private static readonly Dictionary<string, ControlCommand> ControlCommands = new()
+    {
+        { "POWR", new ControlCommand(PowerAction) },
+        { "INPT", new ControlCommand(InputAction) },
+        { "AVMT", new ControlCommand(MuteAction) },
+        { "FREZ", new ControlCommand(FreezeAction) },
+        { "SVOL", new ControlCommand(SpeakerVolumeAction) },
+        { "MVOL", new ControlCommand(MicrophoneVolumeAction) }
+    };
+    private static readonly LastRequest UnknownRequest = new(true, null);
+
+    private sealed record LastRequest(bool WasQuery, string? TriggerId);
 
     private enum PollTask
     {
@@ -90,7 +106,7 @@ public class PjLink : Display
     private readonly HashSet<string> _unsupportedCommands = new();
     private readonly HashSet<string> _failingCommands = new();
     private readonly HashSet<string> _answeredDiscovery = new();
-    private readonly Dictionary<string, bool> _lastRequestWasQuery = new();
+    private readonly Dictionary<string, LastRequest> _lastRequests = new();
     private readonly Queue<int> _pendingInputNameQueries = new();
     private readonly Dictionary<int, string> _inputNames = new();
     private Dictionary<Input, int> _inputMap;
@@ -199,7 +215,7 @@ public class PjLink : Display
             _inFlightInputName = null;
             _unsupportedCommands.Clear();
             _answeredDiscovery.Clear();
-            _lastRequestWasQuery.Clear();
+            _lastRequests.Clear();
             _lastDiscoverySentAt = DateTime.MinValue;
             _inputNamesIncomplete = false;
             _inputNameRetryDelay = 1;
@@ -444,13 +460,15 @@ public class PjLink : Display
                 case "OK":
                     OnAcceptedAnswer();
                     ClearCommandIssues(command);
+                    if (ControlCommands.TryGetValue(command, out var accepted))
+                        ReportCommandAccepted(accepted);
                     return;
                 case "ERR1":
                     HandleUnsupported(command);
                     OnCommandRejected(command, value);
                     return;
                 case "ERR2":
-                    RaiseMomentaryIssue($"{command} was sent an out-of-range parameter", $"err2-{command}", IssueSeverity.Minor, 3);
+                    HandleOutOfParameter(command);
                     OnCommandRejected(command, value);
                     return;
                 case "ERR3": // Not the right time for this command, e.g. the projector is off
@@ -590,11 +608,12 @@ public class PjLink : Display
     {
         bool eligible;
         bool added = false;
+        LastRequest request;
         lock (_stateLock)
         {
-            bool wasQuery = _lastRequestWasQuery.GetValueOrDefault(command, true);
+            request = _lastRequests.GetValueOrDefault(command, UnknownRequest);
             // POWR/INPT/AVMT are mandatory in every class, so an ERR1 there is a rejected request, never a missing command.
-            eligible = !CoreCommands.Contains(command) && (wasQuery || OptionalSetCommands.Contains(command));
+            eligible = !CoreCommands.Contains(command) && (request.WasQuery || OptionalSetCommands.Contains(command));
             if (eligible)
                 added = _unsupportedCommands.Add(command);
         }
@@ -604,7 +623,23 @@ public class PjLink : Display
             return;
         }
         if (!eligible)
-            RaiseMomentaryIssue($"{command} was rejected as unsupported", $"err1-{command}", IssueSeverity.Minor, 3);
+            ReportRejection(command, request, "ERR1");
+    }
+
+    private void HandleOutOfParameter(string command)
+    {
+        LastRequest request;
+        lock (_stateLock)
+            request = _lastRequests.GetValueOrDefault(command, UnknownRequest);
+        ReportRejection(command, request, "ERR2");
+    }
+
+    private void ReportRejection(string command, LastRequest request, string error)
+    {
+        if (request.WasQuery)
+            ReportReadRejected(request.TriggerId, $"{command} ?", error);
+        else
+            ReportCommandRejected(request.TriggerId, ControlCommands[command], error);
     }
 
     private void UpdateInformation(ref string field, string value, string label)
@@ -627,8 +662,6 @@ public class PjLink : Display
         lock (_stateLock) wasFailing = _failingCommands.Remove(command);
         if (wasFailing)
             ResolveIssue(FailureIssueKey(command));
-        ResolveIssue($"err2-{command}");
-        ResolveIssue($"err1-{command}");
     }
 
     private void RaiseParseIssue(string command, string value)
@@ -727,7 +760,7 @@ public class PjLink : Display
         Buffer.BlockCopy(answer, 0, combined, 0, answer.Length);
         Buffer.BlockCopy(poll, 0, combined, answer.Length, poll.Length);
 
-        lock (_stateLock) _lastRequestWasQuery["POWR"] = true;
+        lock (_stateLock) _lastRequests["POWR"] = new LastRequest(true, Trigger.Id);
         CommunicationClient.Send(combined);
     }
 
@@ -1235,7 +1268,7 @@ public class PjLink : Display
         {
             if (_unsupportedCommands.Contains(mnemonic))
                 return;
-            _lastRequestWasQuery[mnemonic] = command.Length > 5 && command[5] == '?';
+            _lastRequests[mnemonic] = new LastRequest(command.Length > 5 && command[5] == '?', Trigger.Id);
         }
         CommunicationClient.Send($"%{pjLinkClass}{command}\r");
     }

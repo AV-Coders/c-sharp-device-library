@@ -614,6 +614,8 @@ public class YamahaXmv : Dsp
         using (PushProperties("HandleOk"))
         {
             CommunicationState = CommunicationState.Okay;
+            if (sent?.Command is { Name: SetCommand } set)
+                ReportCommandAccepted(SetControl(set.Target));
             switch (tokens[1])
             {
                 case DeviceStatusCommand:
@@ -653,6 +655,11 @@ public class YamahaXmv : Dsp
         using (Trigger.Resume(sent?.TriggerId))
         using (PushProperties("HandleError"))
         {
+            if (sent?.Command is { Name: SetCommand } set)
+            {
+                ReportCommandRejected(sent.TriggerId, SetControl(set.Target), line);
+                return;
+            }
             CommunicationState = CommunicationState.Okay;
             if (sent == null)
             {
@@ -662,11 +669,6 @@ public class YamahaXmv : Dsp
             }
 
             var command = sent.Command;
-            if (command.Name == SetCommand)
-            {
-                ReportRejected(sent.TriggerId, "The amp", command.Text, line);
-                return;
-            }
             Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{command.Text} answered {line}");
             if (ReadFor(command.Key) is { } read)
             {
@@ -1196,6 +1198,17 @@ public class YamahaXmv : Dsp
         ParameterKind.Level or ParameterKind.Mute => [ChannelLetters[parameter.Channel].ToString()],
         ParameterKind.Power => [],
         _ => StringControls.Where(control => control.Value == parameter).Select(control => control.Key).ToList()
+    };
+
+    private static ControlCommand SetControl(string address) =>
+        new(SetAction, ParametersByAddress.TryGetValue(address, out var parameter) ? SetTarget(parameter) : address);
+
+    private static string SetTarget(XmvParameter parameter) => parameter.Kind switch
+    {
+        ParameterKind.Level => $"level {ChannelLetters[parameter.Channel]}",
+        ParameterKind.Mute => $"mute {ChannelLetters[parameter.Channel]}",
+        ParameterKind.Power => "power",
+        _ => ControlNames(parameter)[0]
     };
 
     private void ShowRead(Read read, string? value, string line, DetailTone tone)

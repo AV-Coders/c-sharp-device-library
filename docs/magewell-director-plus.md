@@ -547,7 +547,7 @@ The keys follow the `logbase-issues` skill:
 | `recording-error` | `recordError` non-empty | ongoing, Critical |
 | `recording-space` | enabled recorder's `timeRemaining` below a named threshold | ongoing, Major |
 | `streaming-error` | `streamingError` non-empty | ongoing, Major |
-| `command-refused` | a `/V1.0` command returns 403 (e.g. stream destination not configured) | momentary |
+| `rejected-command:<command>` | a `/V1.0` command returns a non-2xx status (e.g. 403, stream destination not configured); resolved by a 2xx answer to a later command with the same action and target | ongoing, Major unless the room program sets another severity for the action |
 | `temperature`, `fan`, `cpu`, `memory` | `coreTempWarning`, `fanSpeedWarning`, `cpuWarning`, `memInfo.warning` true | ongoing; Major for temperature and fan, Minor for the others |
 | `firmware-update` | statemachine `firmwareUpdating` true | ongoing, Minor |
 

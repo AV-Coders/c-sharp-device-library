@@ -39,7 +39,8 @@ public class BarcoPulseTest
     private const int PassCode = 98765;
     private const string SourceSetAccessIssue = "access-permission-property.set image.window.main.source";
     private const string PowerOnAccessIssue = "access-permission-system.poweron";
-    private const string PowerOnRejectedIssue = "rejected-request-system.poweron";
+    private const string PowerRejectedIssue = "rejected-command:power";
+    private const string SubscribeRejectedIssue = "rejected-command:subscribe";
     private const string StateReadAccessIssue = "access-permission-property.get system.state";
     private const string SubscribeAccessIssue = "access-permission-property.subscribe";
 
@@ -303,27 +304,60 @@ public class BarcoPulseTest
     }
 
     [Fact]
-    public void AnotherErrorCode_RaisesAMinorMomentaryIssue_ThatEscalatesAfterThree_AndTheSameCommandAcceptedResolves()
+    public void AnotherErrorCode_RaisesOneMajorIssueForTheCommand_AndRecordsRejected()
     {
         ConnectAndSeed();
         RejectPowerOn();
-        RejectPowerOn();
-
-        Assert.Null(OngoingIssue(_projector, PowerOnRejectedIssue));
+        var target = AuditTarget();
+        Trigger.Start();
+        Audit.Record(target, "Power", "On");
 
         var rejection = RejectPowerOn();
 
-        var momentary = Assert.Single(_projector.GetIssues(), issue => issue.Key == PowerOnRejectedIssue && issue.Status == IssueStatus.Momentary);
-        Assert.Equal((IssueSeverity.Minor, $"The projector rejected system.poweron: {rejection}"), (momentary.Severity, momentary.Message));
-        var ongoing = OngoingIssue(_projector, PowerOnRejectedIssue);
-        Assert.Equal((IssueSeverity.Major, $"The projector rejected system.poweron: {rejection} (3 consecutive occurrences)"),
-            (ongoing?.Severity, ongoing?.Message));
-        Assert.Null(OngoingIssue(_projector, PowerOnAccessIssue));
+        var issue = Assert.Single(_projector.GetOngoingIssues());
+        Assert.Equal((PowerRejectedIssue, IssueSeverity.Major, $"Projector rejected power with {rejection}"), (issue.Key, issue.Severity, issue.Message));
+        Assert.Equal(CommunicationState.Degraded, _projector.CommunicationState);
+        Assert.Equal((AuditOutcomeKind.Rejected, $"power answered {rejection}"), (OutcomeOn(target).Kind, OutcomeOn(target).Detail));
+    }
+
+    [Fact]
+    public void ARejectedCommand_StaysOpenWhenAnotherCommandIsAccepted()
+    {
+        ConnectAndSeed();
+        RejectPowerOn();
+
+        _projector.SetInput(Input.Sdi);
+        _client.Receive(WithId(GuideSetAccepted, IdOf("property.set")));
+
+        Assert.NotNull(OngoingIssue(_projector, PowerRejectedIssue));
+    }
+
+    [Fact]
+    public void ARejectedCommand_ClearsWhenTheSameCommandIsAccepted()
+    {
+        ConnectAndSeed();
+        RejectPowerOn();
 
         _projector.PowerOn();
         _client.Receive(WithId(GuidePowerAccepted, IdOf("system.poweron")));
 
-        Assert.Null(OngoingIssue(_projector, PowerOnRejectedIssue));
+        Assert.Null(OngoingIssue(_projector, PowerRejectedIssue));
+        Assert.Equal(CommunicationState.Okay, _projector.CommunicationState);
+    }
+
+    [Fact]
+    public void ARejectedSubscribe_RaisesItsIssue_UntilASubscribeIsAccepted()
+    {
+        _client.SetState(ConnectionState.Connected);
+        _client.Receive(WithId(InventedInvalidParams, IdOf("property.subscribe")));
+
+        Assert.NotNull(OngoingIssue(_projector, SubscribeRejectedIssue));
+
+        _client.SetState(ConnectionState.Disconnected);
+        _client.SetState(ConnectionState.Connected);
+        _client.Receive(WithId(CarriedSubscribeAck, IdOf("property.subscribe")));
+
+        Assert.Null(OngoingIssue(_projector, SubscribeRejectedIssue));
     }
 
     [Fact]
@@ -400,6 +434,17 @@ public class BarcoPulseTest
         _client.Receive(WithId(InventedStateStandby, IdOf("property.get", "system.state")));
 
         Assert.Null(OngoingIssue(_projector, StateReadAccessIssue));
+    }
+
+    [Fact]
+    public void ARejectedRead_RaisesNothing_AndSetsOkay()
+    {
+        _client.SetState(ConnectionState.Connected);
+
+        _client.Receive(WithId(InventedInvalidParams, IdOf("property.get", "system.state")));
+
+        Assert.Equal(CommunicationState.Okay, _projector.CommunicationState);
+        Assert.Empty(_projector.GetIssues());
     }
 
     [Fact]

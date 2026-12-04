@@ -30,7 +30,6 @@ public class ExtronSmp351 : Recorder
     private const uint UsbStatusPolls = 60;
     private const int MaxMissedReplies = 3;
     private const string NoReply = "no reply";
-    private const string ErrorReplyIssueKey = "error-reply";
     private const string AlarmIssuePrefix = "alarm:";
     private const string FirmwareReplyTag = "Bld";
     private const string PartNumberReplyTag = "Pno";
@@ -66,7 +65,13 @@ public class ExtronSmp351 : Recorder
     private static readonly SmpCommand StopCommand = new($"{EscapeHeader}Y0RCDR\r", "RcdrY0");
     private static readonly SmpCommand PauseCommand = new($"{EscapeHeader}Y2RCDR\r", "RcdrY2");
     private static readonly SmpCommand MarkerCommand = new($"{EscapeHeader}BRCDR\r", "RcdrB");
-    private static readonly SmpCommand[] RecorderCommands = [RecordCommand, StopCommand, PauseCommand, MarkerCommand];
+    private static readonly Dictionary<SmpCommand, ControlCommand> RecorderCommands = new()
+    {
+        { RecordCommand, new ControlCommand(RecordAction) },
+        { StopCommand, new ControlCommand(StopAction) },
+        { PauseCommand, new ControlCommand(PauseAction) },
+        { MarkerCommand, new ControlCommand(MarkerAction) }
+    };
     private static readonly SmpRead FirmwareRead = new("*Q", FirmwareReplyTag, "firmware-read", FirmwareLabel);
     private static readonly SmpRead PartNumberRead = new("N", PartNumberReplyTag, "part-number-read", PartNumberLabel);
     private static readonly SmpRead ModelRead = new("1I", ModelReplyTag, "model-read", ModelLabel);
@@ -108,6 +113,7 @@ public class ExtronSmp351 : Recorder
     private readonly ThreadWorker _pollWorker;
     private readonly TimeProvider _timeProvider;
     private readonly SentCommandTracker<SmpCommand> _sent;
+    private readonly object _sendLock = new();
     private readonly object _verboseModeTimerLock = new();
     private ITimer? _verboseModeTimer;
     private readonly Regex _responseParser = new("<([^>]*)>", RegexOptions.None, TimeSpan.FromMilliseconds(100));
@@ -277,11 +283,14 @@ public class ExtronSmp351 : Recorder
 
     private void Send(SmpCommand command)
     {
-        if (_sent.Add(command) is { } dropped)
-            using (PushProperties())
-                LogWarning("Dropped {Command}: more than {Max} commands awaiting a reply",
-                    ExtronSis.Printable(dropped.Command.Text), SentCommandTracker<SmpCommand>.MaxCommands);
-        CommunicationClient.Send(command.Text);
+        lock (_sendLock)
+        {
+            if (_sent.Add(command) is { } dropped)
+                using (PushProperties())
+                    LogWarning("Dropped {Command}: more than {Max} commands awaiting a reply",
+                        ExtronSis.Printable(dropped.Command.Text), SentCommandTracker<SmpCommand>.MaxCommands);
+            CommunicationClient.Send(command.Text);
+        }
     }
 
     private void ReportTheMissedReplies()
@@ -356,6 +365,8 @@ public class ExtronSmp351 : Recorder
         var sent = _sent.TakeReply(command => response.StartsWith(command.ReplyTag, StringComparison.Ordinal));
         using (Trigger.Resume(sent?.TriggerId))
             HandleReply(response);
+        if (sent != null && RecorderCommands.TryGetValue(sent.Command, out var control))
+            ReportCommandAccepted(control);
     }
 
     private void HandleReply(string response)
@@ -624,21 +635,23 @@ public class ExtronSmp351 : Recorder
 
     private void HandleErrorReply(string error)
     {
-        CommunicationState = CommunicationState.Okay;
         var description = ErrorMessages.TryGetValue(error, out var message) ? $"{error} ({message})" : error;
         var sent = _sent.TakeError();
-        if (sent != null)
-            Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{ExtronSis.Printable(sent.Command.Text)} answered {description}");
         using (Trigger.Resume(sent?.TriggerId))
         using (PushProperties())
         {
+            if (sent != null && RecorderCommands.TryGetValue(sent.Command, out var control))
+            {
+                ReportCommandRejected(sent.TriggerId, control, description);
+                return;
+            }
+            CommunicationState = CommunicationState.Okay;
+            if (sent != null)
+                Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{ExtronSis.Printable(sent.Command.Text)} answered {description}");
             switch (sent?.Command)
             {
                 case SmpRead read:
                     RejectRead(read, error, description);
-                    break;
-                case { } command when RecorderCommands.Contains(command):
-                    RaiseMomentaryIssue($"The SMP returned an error: {description} to {ExtronSis.Printable(command.Text)}", ErrorReplyIssueKey);
                     break;
                 case { } command:
                     LogWarning("The SMP returned {Error} to {Command}", description, ExtronSis.Printable(command.Text));

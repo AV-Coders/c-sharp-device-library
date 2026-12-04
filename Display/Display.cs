@@ -6,6 +6,9 @@ public delegate void InputHandler(Input input);
 
 public abstract class Display : DeviceBase, IVolumeCommands
 {
+    public const string InputAction = "input";
+    public const string ChannelAction = "channel";
+    public const string RemoteButtonAction = "remote button";
     public IReadOnlyList<Input> SupportedInputs { get; private set; }
     public readonly CommandStringFormat CommandStringFormat;
     private readonly ForwardingVolumeControl _audio;

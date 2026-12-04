@@ -283,12 +283,13 @@ public class CecDisplay : Display, ISetTopBox
             _ => $"reason 0x{(int)frame[3]:X2}"
         };
         var request = DiscoveryRequests.FirstOrDefault(known => known.Opcode == frame[2]);
+        if (request != null || frame[2] == GiveDevicePowerStatus)
+            CommunicationState = CommunicationState.Okay;
         if (request == null)
         {
             LogDebug("Feature abort for opcode 0x{Opcode:X2}: {Reason}", (int)frame[2], reason);
             return;
         }
-        CommunicationState = CommunicationState.Okay;
         if (!NotSupportedAbortReasons.Contains(frame[3]))
         {
             KeepNonAnswer(request.Opcode, $"{Describe(frame)} ({reason})");

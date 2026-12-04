@@ -2,13 +2,13 @@ using AVCoders.Core;
 
 namespace AVCoders.Matrix;
 
-internal sealed record ExtronSisCommand(string Text, string ReplyStart = "", ExtronSisQuery? Query = null, ExtronSisTie? Tie = null)
+internal sealed record ExtronSisCommand(string Text, string ReplyStart = "", ExtronSisQuery? Query = null, ExtronSisTie? Tie = null, ControlCommand? Control = null)
 {
     public ExtronSisCommand(ExtronSisQuery query) : this(query.Command, Query: query)
     {
     }
 
-    public ExtronSisCommand(string text, ExtronSisTie tie) : this(text, Tie: tie)
+    public ExtronSisCommand(string text, ExtronSisTie tie) : this(text, Tie: tie, Control: tie.Control)
     {
     }
 

@@ -244,53 +244,87 @@ public class BoseCspSoIPTest
     }
 
     [Fact]
-    public void Nak01_RaisesAMajorIssueOnTheModuleUntilACommandToItSucceeds()
+    public void Nak01_RaisesAMajorIssueForTheCommandUntilItIsAccepted()
     {
         var (dsp, client) = CreateConnected();
         dsp.SetAudioMute("Bar", MuteState.On);
 
         client.ResponseHandlers!.Invoke("\u0015 01\r");
 
-        var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key == "nak:Bar Gain");
+        var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key == "rejected-command:set mute Bar");
         Assert.Equal(IssueSeverity.Major, issue.Severity);
-        Assert.Equal("The CSP rejected SA\"Bar Gain\">2=O with NAK 01: no module has that name, or the name is a duplicate",
-            issue.Message);
+        Assert.Equal("Test rejected set mute Bar with NAK 01: no module has that name, or the name is a duplicate", issue.Message);
+        Assert.Equal(CommunicationState.Degraded, dsp.CommunicationState);
 
         dsp.SetAudioMute("Bar", MuteState.Off);
         client.ResponseHandlers!.Invoke("\u0006");
 
-        Assert.DoesNotContain(dsp.GetOngoingIssues(), i => i.Key == "nak:Bar Gain");
+        Assert.DoesNotContain(dsp.GetOngoingIssues(), i => i.Key == "rejected-command:set mute Bar");
         Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
     }
 
+    [Fact]
+    public void Nak_StaysOpenWhenAnotherCommandIsAccepted()
+    {
+        var (dsp, client) = CreateConnected();
+        dsp.SetAudioMute("Bar", MuteState.On);
+        client.ResponseHandlers!.Invoke("\u0015 01\r");
+
+        dsp.LevelUp("Bar", 2);
+        client.ResponseHandlers!.Invoke("\u0006");
+        dsp.AddControl(_volumeLevelHandler.Object, "Lobby");
+        client.ResponseHandlers!.Invoke("GA\"Lobby Gain\">1=-10\r");
+
+        Assert.Single(dsp.GetOngoingIssues(), i => i.Key == "rejected-command:set mute Bar");
+    }
+
     [Theory]
-    [InlineData("02", IssueSeverity.Major, "the index is not valid for that module")]
-    [InlineData("03", IssueSeverity.Minor, "the value is out of range")]
-    [InlineData("42", IssueSeverity.Minor, "a code the CSP serial control guide does not list")]
-    public void Nak_RaisesAnIssueCarryingTheCodeAndItsMeaning(string code, IssueSeverity severity, string meaning)
+    [InlineData("02", "the index is not valid for that module")]
+    [InlineData("03", "the value is out of range")]
+    [InlineData("42", "a code the CSP serial control guide does not list")]
+    public void Nak_RaisesAnIssueCarryingTheCodeAndItsMeaning(string code, string meaning)
     {
         var (dsp, client) = CreateConnected();
         dsp.LevelUp("Bar", 2);
 
         client.ResponseHandlers!.Invoke($"\u0015 {code}\r");
 
-        var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key == "nak:Bar Gain");
-        Assert.Equal(severity, issue.Severity);
-        Assert.Equal($"The CSP rejected SA\"Bar Gain\">3=2 with NAK {code}: {meaning}", issue.Message);
+        var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key == "rejected-command:set level Bar");
+        Assert.Equal(IssueSeverity.Major, issue.Severity);
+        Assert.Equal($"Test rejected set level Bar with NAK {code}: {meaning}", issue.Message);
     }
 
     [Fact]
-    public void Nak_ToAQuery_IsResolvedByTheModulesNextReply()
+    public void Nak01_ToAQuery_RaisesTheBadControlIssue_UntilTheModulesNextReply()
     {
         var (dsp, client) = CreateConnected();
         dsp.AddControl(_volumeLevelHandler.Object, "Lobby");
 
         client.ResponseHandlers!.Invoke("\u001501\r");
-        var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key == "nak:Lobby Gain");
+
+        var issue = Assert.Single(dsp.GetOngoingIssues());
+        Assert.Equal(($"{Dsp.BadControlIssuePrefix}Lobby Gain", IssueSeverity.Major), (issue.Key, issue.Severity));
         Assert.Contains("GA\"Lobby Gain\">1", issue.Message);
+        Assert.Contains(dsp.Details, detail => detail.Label == "Missing Controls" && detail.Value == "Lobby Gain");
+        Assert.Equal(CommunicationState.Degraded, dsp.CommunicationState);
 
         client.ResponseHandlers!.Invoke("GA\"Lobby Gain\">1=-10\r");
-        Assert.DoesNotContain(dsp.GetOngoingIssues(), i => i.Key == "nak:Lobby Gain");
+
+        Assert.Empty(dsp.GetOngoingIssues());
+        Assert.DoesNotContain(dsp.Details, detail => detail.Label == "Missing Controls");
+        Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
+    }
+
+    [Fact]
+    public void AnyOtherNak_ToAQuery_RaisesNothingAndSetsOkay()
+    {
+        var (dsp, client) = CreateConnected();
+        dsp.AddControl(_volumeLevelHandler.Object, "Lobby");
+
+        client.ResponseHandlers!.Invoke("\u0015 03\r");
+
+        Assert.Empty(dsp.GetIssues());
+        Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
     }
 
     [Fact]
@@ -302,8 +336,8 @@ public class BoseCspSoIPTest
 
         client.ResponseHandlers!.Invoke("\u0006\u0015 01\r");
 
-        var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key.StartsWith("nak:"));
-        Assert.Equal("nak:Lobby Selector", issue.Key);
+        var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key.StartsWith("rejected-command"));
+        Assert.Equal("rejected-command:set Lobby", issue.Key);
     }
 
     [Fact]
@@ -316,8 +350,8 @@ public class BoseCspSoIPTest
 
         client.ResponseHandlers!.Invoke("GA\"Lobby Gain\">1=-10\r\u0015 03\r");
 
-        var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key.StartsWith("nak:"));
-        Assert.Equal("nak:Hall Selector", issue.Key);
+        var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key.StartsWith("rejected-command"));
+        Assert.Equal("rejected-command:set Hall", issue.Key);
     }
 
     [Fact]
@@ -331,8 +365,8 @@ public class BoseCspSoIPTest
 
         client.ResponseHandlers!.Invoke("\u0015 01\r");
 
-        var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key.StartsWith("nak:"));
-        Assert.Equal("nak:Lobby Selector", issue.Key);
+        var issue = Assert.Single(dsp.GetOngoingIssues(), i => i.Key.StartsWith("rejected-command"));
+        Assert.Equal("rejected-command:set Lobby", issue.Key);
     }
 
     [Fact]
@@ -342,7 +376,7 @@ public class BoseCspSoIPTest
 
         client.ResponseHandlers!.Invoke("\u0015 99\r");
 
-        Assert.DoesNotContain(dsp.GetOngoingIssues(), i => i.Key.StartsWith("nak:"));
+        Assert.DoesNotContain(dsp.GetOngoingIssues(), i => i.Key.StartsWith("rejected-command"));
         Assert.Contains(dsp.GetIssues(), i => i.Key == "untracked-nak" && i.Message.Contains("NAK 99"));
     }
 

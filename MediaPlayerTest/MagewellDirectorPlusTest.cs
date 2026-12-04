@@ -737,15 +737,59 @@ public class MagewellDirectorPlusTest
     }
 
     [Fact]
-    public void Command_Refused_RaisesAMomentaryIssue()
+    public void Command_Refused_RaisesOneMajorIssueForThatCommand()
     {
         Reply("/V1.0/stream/actionById?id=1789241795392&start=true", CommandRefused, HttpStatusCode.Forbidden);
 
         var issue = Assert.Single(_director.GetIssues());
-        Assert.Equal("command-refused", issue.Key);
-        Assert.Equal(IssueStatus.Momentary, issue.Status);
-        Assert.Contains("/V1.0/stream/actionById?id=1789241795392&start=true", issue.Message);
-        Assert.Contains("HTTP 403", issue.Message);
+        Assert.Equal(("rejected-command:stream 1789241795392", IssueStatus.Ongoing, IssueSeverity.Major),
+            (issue.Key, issue.Status, issue.Severity));
+        Assert.Equal("Director rejected stream 1789241795392 with HTTP 403", issue.Message);
+        Assert.Equal(CommunicationState.Degraded, _director.CommunicationState);
+    }
+
+    [Fact]
+    public void Command_Refused_StaysOpenWhenAnotherCommandIsAccepted()
+    {
+        Reply("/V1.0/stream/actionById?id=1789241795392&start=true", CommandRefused, HttpStatusCode.Forbidden);
+
+        Reply("/V1.0/stream/actionById?id=1789241795393&start=true", CommandAccepted);
+        Reply("/V1.0/record/start", CommandAccepted);
+
+        Assert.Equal("rejected-command:stream 1789241795392", Assert.Single(_director.GetOngoingIssues()).Key);
+    }
+
+    [Fact]
+    public void Command_Refused_ResolvesWhenTheSameCommandIsAccepted()
+    {
+        Reply("/V1.0/stream/actionById?id=1789241795392&start=true", CommandRefused, HttpStatusCode.Forbidden);
+
+        Reply("/V1.0/stream/actionById?id=1789241795392&start=false", CommandAccepted);
+
+        Assert.Empty(_director.GetOngoingIssues());
+        Assert.Equal(CommunicationState.Okay, _director.CommunicationState);
+    }
+
+    [Theory]
+    [InlineData("/V1.0/volume/setState?type=512&state=1", "rejected-command:mute Mic 1")]
+    [InlineData("/V1.0/volume/setVolume?type=3&volume=-10", "rejected-command:volume Program")]
+    [InlineData("/V1.0/scene/toggleOffFTB", "rejected-command:fade to black")]
+    [InlineData("/V1.0/scene/switchByUUID?uuid=5e9a9fb3-3d5a-4889-b7ef-18b7ac2c829b&switchEffect=0", "rejected-command:switch scene")]
+    public void Command_Refused_IsKeyedByItsActionAndTargetWithoutItsValue(string pathAndQuery, string key)
+    {
+        Reply(pathAndQuery, CommandRefused, HttpStatusCode.Forbidden);
+
+        Assert.Equal(key, Assert.Single(_director.GetOngoingIssues()).Key);
+    }
+
+    [Fact]
+    public void Command_RefusedFadeToBlackOn_ResolvesWhenFadeToBlackOffIsAccepted()
+    {
+        Reply("/V1.0/scene/toggleOnFTB", CommandRefused, HttpStatusCode.Forbidden);
+
+        Reply("/V1.0/scene/toggleOffFTB", CommandAccepted);
+
+        Assert.Empty(_director.GetOngoingIssues());
     }
 
     [Fact]

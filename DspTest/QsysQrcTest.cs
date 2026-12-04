@@ -398,15 +398,95 @@ public class QsysQrcTest
     }
 
     [Fact]
-    public void ASetRejectedForAnotherReason_RaisesAMomentaryIssue_NamingIt()
+    public void ASetRejectedForAnotherReason_RaisesOneMajorIssueForThatSet()
     {
         LogOn();
+        _dsp.SetLevel(RoomGain, 42);
+        Fail("Component.Set", -32602, "Invalid params");
         _dsp.SetLevel(RoomGain, 42);
 
         var rejection = Fail("Component.Set", -32602, "Invalid params");
 
-        var issue = Assert.Single(_dsp.GetIssues(), issue => issue.Key == QsysQrc.RejectedIssueKey);
-        Assert.Equal($"The Core rejected Component.Set on {RoomGain}: {rejection}", issue.Message);
+        var issue = Assert.Single(_dsp.GetOngoingIssues());
+        Assert.Equal(($"rejected-command:set {RoomGain}", IssueSeverity.Major, $"{_dsp.Name} rejected set {RoomGain} with {rejection}"),
+            (issue.Key, issue.Severity, issue.Message));
+        Assert.Equal(CommunicationState.Degraded, _dsp.CommunicationState);
+    }
+
+    [Fact]
+    public void ARejectedSet_StaysOpenWhenAnotherSetIsAccepted_AndResolvesWhenItIsAccepted()
+    {
+        LogOn();
+        _dsp.SetLevel(RoomGain, 42);
+        Fail("Component.Set", -32602, "Invalid params");
+
+        _dsp.SetAudioMute(RoomMute, MuteState.On);
+        Answer("Component.Set", "true");
+
+        Assert.Single(_dsp.GetOngoingIssues(), issue => issue.Key == $"rejected-command:set {RoomGain}");
+
+        _dsp.SetLevel(RoomGain, 42);
+        Answer("Component.Set", "true");
+
+        Assert.Empty(_dsp.GetOngoingIssues());
+        Assert.Equal(CommunicationState.Okay, _dsp.CommunicationState);
+    }
+
+    [Fact]
+    public void ASetRejectedWhileTheLogonIsFailing_RaisesNothingAndKeepsTheCommunicationStateInError()
+    {
+        LogOn();
+        _dsp.SetLevel(RoomGain, 42);
+        _dsp.SetAudioMute(RoomMute, MuteState.On);
+        var sets = IdsOf("Component.Set");
+        FailId(sets[0], QsysQrc.LogonRequiredErrorCode);
+        Fail("Logon", -32602, "Invalid params");
+        var states = new List<CommunicationState>();
+        _dsp.CommunicationStateHandlers += state => states.Add(state);
+
+        Receive(ErrorReply(sets[1], -32602, "Invalid params"));
+
+        Assert.DoesNotContain(_dsp.GetIssues(), issue => issue.Key.StartsWith(DeviceBase.RejectedCommandIssueKey));
+        Assert.Single(_dsp.GetOngoingIssues(), issue => issue.Key == QsysQrc.LoginIssueKey);
+        Assert.Equal(CommunicationState.Error, _dsp.CommunicationState);
+        Assert.Empty(states);
+    }
+
+    [Fact]
+    public void ALogonRefusedWithAnError_DoesNotSetOkayAfterTheLoginIssue()
+    {
+        LogOn();
+        _dsp.SetLevel(RoomGain, 42);
+        FailId(IdOf("Component.Set"), QsysQrc.LogonRequiredErrorCode);
+        var states = new List<CommunicationState>();
+        _dsp.CommunicationStateHandlers += state => states.Add(state);
+
+        Fail("Logon", -32602, "Invalid params");
+
+        Assert.Equal([CommunicationState.Error], states);
+        Assert.Single(_dsp.GetOngoingIssues(), issue => issue.Key == QsysQrc.LoginIssueKey);
+    }
+
+    [Fact]
+    public void ARejectedSnapshotRecall_IsKeyedByItsSnapshot()
+    {
+        LogOn();
+        _dsp.RecallSnapshot(SnapshotComponent, 7);
+
+        Fail("Component.Set", -32602, "Invalid params");
+
+        Assert.Single(_dsp.GetOngoingIssues(), issue => issue.Key == $"rejected-command:recall snapshot {SnapshotComponent} 7");
+    }
+
+    [Fact]
+    public async Task ARejectedStatusRequest_RaisesNothing_AndSetsOkay()
+    {
+        await _dsp.PollNow();
+
+        Fail("StatusGet", -32602, "Invalid params");
+
+        Assert.Empty(_dsp.GetIssues());
+        Assert.Equal(CommunicationState.Okay, _dsp.CommunicationState);
     }
 
     [Fact]
@@ -568,6 +648,26 @@ public class QsysQrcTest
         Assert.Equal(2, Methods.Count(method => method == "Component.GetComponents"));
         Assert.Equal(["""{"Id":"AVCoders","Component":{"Name":"Main Mixer","Controls":[{"Name":"input.1.gain"}]}}"""],
             Params("ChangeGroup.AddComponentControl"));
+    }
+
+    [Fact]
+    public async Task AComponentListRejectedWhileTheLogonIsFailing_RaisesNothing_AndIsAskedForAgainOnceTheLogonRecovers()
+    {
+        var client = new TestTcpClient();
+        client.SetConnectionState(ConnectionState.Connected);
+        var dsp = new TestableQsysQrc(client, "", "", _time);
+        dsp.AddControl(_levelHandler.Object, MainMixerInputGain);
+        client.Reply(EngineStatus + Delimiter);
+        var listId = IdIn(client, "Component.GetComponents");
+        dsp.SetLevel(RoomGain, 42);
+        client.Reply(ErrorReply(IdIn(client, "Component.Set"), QsysQrc.LogonRequiredErrorCode, "Logon required") + Delimiter);
+
+        client.Reply(ErrorReply(listId, -32601, "Method not found") + Delimiter);
+
+        Assert.Equal([QsysQrc.LoginIssueKey], dsp.GetOngoingIssues().Select(issue => issue.Key));
+        await dsp.PollNow();
+        client.Reply(ResultReply(IdIn(client, "StatusGet"), StatusResult("aBcD1234eFgH")) + Delimiter);
+        Assert.Equal(2, MethodsOf(client).Count(method => method == "Component.GetComponents"));
     }
 
     [Fact]
@@ -825,7 +925,7 @@ public class QsysQrcTest
         FailId(set, QsysQrc.LogonRequiredErrorCode);
         Answer("Logon", "true");
 
-        Assert.DoesNotContain(_dsp.GetIssues(), issue => issue.Key == QsysQrc.RejectedIssueKey);
+        Assert.DoesNotContain(_dsp.GetIssues(), issue => issue.Key.StartsWith(DeviceBase.RejectedCommandIssueKey));
         Assert.Equal(
             ["""{"Name":"Room","Controls":[{"Name":"gain","Position":0.42}]}""", """{"Name":"Room","Controls":[{"Name":"gain","Position":0.42}]}"""],
             Params("Component.Set"));
@@ -1276,8 +1376,9 @@ public class QsysQrcTest
             Trigger.Start();
             client.Reply(ErrorReply(IdIn(client, "Component.Set"), -32602, "Invalid params") + Delimiter);
 
-            var rejection = Assert.Single(logs.Logs, log => log.Message.StartsWith($"The Core rejected Component.Set on {RoomGain}"));
-            Assert.Equal(press, rejection.TriggerId);
+            var rejections = logs.Logs.Where(log => log.Message.Contains($"rejected set {RoomGain} with")).ToList();
+            Assert.NotEmpty(rejections);
+            Assert.All(rejections, rejection => Assert.Equal(press, rejection.TriggerId));
         }
 
         [Fact]

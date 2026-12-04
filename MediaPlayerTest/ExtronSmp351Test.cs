@@ -294,9 +294,9 @@ public class ExtronSmp351Test
     }
 
     [Fact]
-    public async Task HandleResponse_RecordErrorWhileAReadIsInFlight_RaisesAMomentaryIssueForRecordAndLeavesTheRead()
+    public async Task HandleResponse_RecordErrorWhileAReadIsInFlight_RaisesOneMajorIssueForRecordAndLeavesTheRead()
     {
-        const string message = "The SMP returned an error: E14 (Not valid for this configuration) to Esc Y1RCDR";
+        const string message = "reads rejected record with E14 (Not valid for this configuration)";
         var (recorder, client, logs) = await ConnectedRecorderAsync();
         using (Trigger.Resume("5d30414a"))
             recorder.Record();
@@ -309,9 +309,10 @@ public class ExtronSmp351Test
         Poll(recorder);
 
         var issue = Assert.Single(recorder.GetIssues());
-        Assert.Equal(IssueStatus.Momentary, issue.Status);
-        Assert.Equal("error-reply", issue.Key);
+        Assert.Equal((IssueStatus.Ongoing, IssueSeverity.Major), (issue.Status, issue.Severity));
+        Assert.Equal("rejected-command:record", issue.Key);
         Assert.Equal(message, issue.Message);
+        Assert.Equal(CommunicationState.Degraded, recorder.CommunicationState);
         var warning = Assert.Single(Warnings(logs));
         Assert.Equal(message, warning.Message);
         Assert.Equal("5d30414a", warning.TriggerId);
@@ -330,22 +331,49 @@ public class ExtronSmp351Test
         Reply(client, "Bld3.15.0004\r\n");
         Reply(client, "E22\r\n");
 
-        Assert.Equal("The SMP returned an error: E22 (Busy) to Esc Y0RCDR", Assert.Single(Warnings(logs)).Message);
+        Assert.Equal("reads rejected stop with E22 (Busy)", Assert.Single(Warnings(logs)).Message);
         Assert.Equal("3.15.0004", Detail(recorder, "Firmware"));
-        Assert.Equal(IssueStatus.Momentary, Assert.Single(recorder.GetIssues()).Status);
+        Assert.Equal("rejected-command:stop", Assert.Single(recorder.GetOngoingIssues()).Key);
     }
 
     [Fact]
-    public async Task HandleResponse_MarkerRejected_RaisesAMomentaryIssue()
+    public async Task HandleResponse_MarkerRejected_RaisesTheMarkerIssue()
     {
         var (recorder, client, _) = await ConnectedRecorderAsync();
         recorder.AddMarker();
 
         Reply(client, "E14\r\n");
 
-        var issue = Assert.Single(recorder.GetIssues());
-        Assert.Equal(IssueStatus.Momentary, issue.Status);
-        Assert.Equal("The SMP returned an error: E14 (Not valid for this configuration) to Esc BRCDR", issue.Message);
+        var issue = Assert.Single(recorder.GetOngoingIssues());
+        Assert.Equal("rejected-command:marker", issue.Key);
+        Assert.Equal("reads rejected marker with E14 (Not valid for this configuration)", issue.Message);
+    }
+
+    [Fact]
+    public async Task HandleResponse_ARejectedRecordStaysOpenWhenAnotherCommandIsAccepted()
+    {
+        var (recorder, client, _) = await ConnectedRecorderAsync();
+        recorder.Record();
+        Reply(client, "E14\r\n");
+
+        recorder.Stop();
+        Reply(client, "RcdrY0\r\n");
+
+        Assert.Equal("rejected-command:record", Assert.Single(recorder.GetOngoingIssues()).Key);
+    }
+
+    [Fact]
+    public async Task HandleResponse_ARejectedRecordResolvesWhenRecordIsAccepted()
+    {
+        var (recorder, client, _) = await ConnectedRecorderAsync();
+        recorder.Record();
+        Reply(client, "E14\r\n");
+
+        recorder.Record();
+        Reply(client, "RcdrY1\r\n");
+
+        Assert.Empty(recorder.GetOngoingIssues());
+        Assert.Equal(CommunicationState.Okay, recorder.CommunicationState);
     }
 
     [Fact]
@@ -358,6 +386,7 @@ public class ExtronSmp351Test
 
         Assert.Equal("The SMP returned E22 (Busy) to I", Assert.Single(Warnings(logs)).Message);
         Assert.Empty(recorder.GetIssues());
+        Assert.Equal(CommunicationState.Okay, recorder.CommunicationState);
     }
 
     [Fact]

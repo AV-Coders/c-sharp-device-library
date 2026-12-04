@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using AVCoders.Core;
 
 namespace AVCoders.Matrix;
 
@@ -23,6 +24,9 @@ internal sealed partial record ExtronSisTie(int? Input, int Output, string Plane
     }
 
     private static string PlaneOf(Match match) => match.Groups["plane"].Success ? match.Groups["plane"].Value : VideoAndAudio;
+
+    public ControlCommand? Control =>
+        Input == null ? null : new ControlCommand(ExtronSisMatrix.RouteAction, Output == AllOutputs ? Plane : $"{Plane} output {Output}");
 
     public bool Answers(ExtronSisTie reply) =>
         (Input == null || Input == reply.Input) && Output == reply.Output && string.Equals(Plane, reply.Plane, StringComparison.OrdinalIgnoreCase);
