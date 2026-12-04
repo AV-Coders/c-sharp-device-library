@@ -68,8 +68,6 @@ public abstract partial class ExtronSisMatrix : VideoMatrix
 
     private protected IDisposable TakeReply(string line)
     {
-        if (!IsError(line))
-            CommunicationState = CommunicationState.Okay;
         var tie = ExtronSisTie.Parse(line);
         var sent = _sent.TakeReply(command => command.IsAnsweredBy(line, tie));
         if (sent?.Command.Control is { } control)
@@ -78,6 +76,8 @@ public abstract partial class ExtronSisMatrix : VideoMatrix
             using (PushProperties())
                 ReportCommandAccepted(control);
         }
+        else if (!IsError(line))
+            CommunicationState = CommunicationState.Okay;
         return Trigger.Resume(sent?.TriggerId);
     }
 
@@ -208,7 +208,8 @@ public abstract partial class ExtronSisMatrix : VideoMatrix
 
     private protected void ForgetCommands()
     {
-        _sent.Clear();
+        lock (_sendLock)
+            _sent.Clear();
         lock (_readsLock)
         {
             _unread.Clear();

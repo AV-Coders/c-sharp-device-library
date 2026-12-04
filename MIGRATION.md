@@ -66,8 +66,10 @@ It does nothing while `DeviceSendsResponses` is false, since no reply could ever
 issue.
 
 The same command rejected again keeps the one issue, with its message updated when the reply
-differs. `ReportCommandAccepted(command)` resolves it; a driver calls it on that command's own
-success reply. Other commands, polls, replies and reconnects leave it open. Issues live in
+differs. `ReportCommandAccepted(command)` resolves it, then sets `Okay`, so a device coming
+back from `NotResponding`, `Error` or `Unknown` through that reply announces `Okay` with no
+`Degraded` first; a driver calls it on that command's own success reply, in place of setting
+`Okay` itself on that reply. Other commands, polls, replies and reconnects leave it open. Issues live in
 memory, so a program restart clears it. Setting `DeviceSendsResponses` to false resolves every
 open rejection issue, since no reply can confirm those commands again.
 
@@ -213,7 +215,12 @@ goes to the oldest command waiting, and an ACK to the oldest control command wai
   issue "<Name> rejected power with <reply hex>", and its audit entry gets "power answered <reply
   hex>". A NAK to a poll raises nothing: it sets `Okay`, logs "<Name> rejected the read 0x11 with
   <reply hex>" at Information, and writes "0x11 answered <reply hex>" on the poll's audit entry. A
-  NAK with no command waiting is unchanged.
+  NAK to the volume poll counts as its answer, so it no longer raises the momentary
+  `unanswered-volume` issue "The volume poll was not answered" at the next poll. A NAK with no
+  command waiting is unchanged.
+- A Samsung or `SonySimpleIpControl` command whose send throws is no longer kept waiting for a
+  reply, so a later answer can't be given to it. The communication Error for the failed send is
+  reported after the send lock is released.
 - A Philips NACK or NAV to a control command or a poll used to raise the momentary
   `rejected-command` issue "The display rejected the command 1801 with <reply hex>", and the audit
   outcome "the command 1801 answered <reply hex>". To a control command it now raises the ongoing
@@ -233,7 +240,8 @@ ERROR set InvalidArgument". Levels read `level A`, power `power`, and the string
 names: `C Polarity`, `C Input Select`, `Input Select`. A set of any other address, such as one sent
 from the comms console, is named by its address. The `OK` or `OKm` to a later set of the same
 control resolves it; a `NOTIFY set`, a get or a set of another control doesn't. Other `ERROR`
-replies are unchanged.
+replies now raise their issue, or show the read as not supported, missed or a bad control, before
+setting `Okay`, where they used to set `Okay` first.
 
 ## GlobalCacheContactClosure
 
@@ -265,6 +273,8 @@ rejected 11*1! with E01", with the audit outcome "11*1! answered E01".
   and writes "<command> answered <code>" as before. `ExtronDtpCpxx` still logs the `E13` to an output
   HDCP probe at Debug.
 - Metadata queries, and an `E` code with no command waiting, are handled as before.
+- `ExtronIn18Xx`: an `AuswP` or `AuswT` reply is no longer matched to a command, so it can't
+  answer a waiting `SetAutoSwitch`. It still sets `Okay` and is logged at Debug.
 
 ## LumensLc300
 
@@ -273,8 +283,8 @@ Every NAK used to raise the momentary `rejected-command` issue "The recorder rej
 for 5 s. An ACK goes to the oldest command waiting with its command code. A framed NAK echoes the
 parameters sent (RS182 p.7), so it goes to the oldest command waiting with its command code that
 was sent with parameters when the NAK carries any, and without when it carries none: a NAK to the
-`LO` poll never goes to a waiting `SetLayout`. A poll while the connection is down forgets every
-command waiting.
+`LO` poll never goes to a waiting `SetLayout`. A change of connection state, and a poll while the
+connection is down, forget every command waiting.
 
 - A framed NAK to a control command now raises the ongoing `rejected-command:record` issue (or the
   command's) "<Name> rejected record with 55-F0-04-01-15-52-43-0D", with the audit outcome "record
@@ -375,8 +385,9 @@ next ACK or query reply resolved it.
   ACK to a later set of the same command resolves it.
 - NAK 01 to a query raises the ongoing Major `bad-control:<module>` issue, such as
   `bad-control:Lobby Gain`, "The CSP rejected the read of Lobby Gain (GA"Lobby Gain">1) with NAK
-  01: no module has that name, or the name is a duplicate", and lists the module in Missing
-  Controls. The module's next query reply, or the ACK to a set on it, resolves it.
+  01: no module has that name, or the name is a duplicate", under the query's trigger id, and lists
+  the module in Missing Controls. The query's audit entry gets "GA"Lobby Gain">1 answered NAK 01:
+  …". The module's next query reply, or the ACK to a set on it, resolves it.
 - Any other NAK to a query raises nothing. It sets `Okay`, logs "<Name> rejected the read GA"Lobby
   Gain">1 with NAK 03: the value is out of range" at Information, and the audit entry gets
   "GA"Lobby Gain">1 answered NAK 03: …".
@@ -396,8 +407,10 @@ outcome.
 - The `cv` that answers a later `csp`, `css` or `csv` of that control (`SetLevel`,
   `SetAudioMute`, `SetValue` or `RecallPreset`) resolves it. A change-group `cv` with no set of
   that control waiting leaves it open.
-- A reply that names no control raises the momentary `rejected-command` issue "<Name> rejected a
-  control set with <reply>" and sets `Okay`.
+- A reply that names no control, or an empty name (`control_read_only ""`), raises the momentary
+  `rejected-command` issue "<Name> rejected a control set with <reply>" and sets `Okay`.
+- A `bad_id` for a control with a set waiting forgets that set, so a later `cv` of that control
+  doesn't resolve its `rejected-command:set <control>` issue.
 - Sets waiting for their `cv` are forgotten on a change of connection state. An open issue stays.
 
 ### QsysQrc
@@ -426,7 +439,8 @@ failing, and wrote the raw reply as the audit outcome.
   goes through `RetryLogon`, which logs on again. An error to the logon sets `Okay` only when the
   logon isn't failing once it has been handled, so a logon refused with an error reply goes to
   Error without passing through `Okay`.
-- While the logon is failing, an error reply to anything but the logon, other than error 10, used
+- While the logon is failing, an error reply to anything but the logon, other than error 10 to a
+  request still waiting, used
   to raise the momentary `rejected-request` issue, or for `ChangeGroup.AddComponentControl` and
   `Component.Set` errors 7 and 8 the `bad-control:<name>` issue, and a `Component.GetComponents`
   error recorded the component-list failure. It now raises nothing, records no component-list
@@ -454,8 +468,11 @@ A `-ERR` used to raise the momentary Minor `error-reply` issue: "The Tesira retu
 - A `-ERR` to an identity read sets `Okay`, and is otherwise handled as before.
 - A `-ERR` used to go to the oldest command or subscription waiting, whenever one was waiting. It
   now goes to it only when it was sent before the oldest keep-alive waiting and before any query
-  a set or preset recall interrupted. Otherwise the keep-alive, then the query, gets it, as when no command is
-  waiting.
+  a set, preset recall or subscription interrupted. Otherwise the keep-alive, then the query, gets
+  it, as when no command is waiting.
+- A subscription sent while a query is waiting now interrupts that query as a set does: the query
+  is asked again, and its reply value is dropped. A reconnect forgets the query waiting and the
+  query a command interrupted.
 
 ### ExtronSmp351
 
@@ -466,7 +483,8 @@ Y1RCDR", with the audit outcome "Esc Y1RCDR answered E14 (Not valid for this con
 - It now raises the ongoing issue `rejected-command:record`, `stop`, `pause` or `marker`, "<Name>
   rejected record with E14 (Not valid for this configuration)", and the audit entry gets "record
   answered E14 (Not valid for this configuration)". The tagged reply to a later command of the same
-  kind (`RcdrY1`, `RcdrY0`, `RcdrY2` or `RcdrB`) resolves it.
+  kind (`RcdrY1`, `RcdrY0`, `RcdrY2` or `RcdrB`) resolves it, then sets `Okay`. An accepted
+  marker's `RcdrB` used to leave communication as it was.
 - That `E` code no longer sets `Okay` before it's matched: the issue is raised first. An `E` code
   to verbose mode, a poll or a read, or with no command waiting, is unchanged.
 
@@ -480,7 +498,8 @@ status NoAccess (6), index 1", with no audit outcome.
   "<Name> rejected power outlet 1.1 with error status NoAccess (6), index 1", and sets `Okay`. The
   audit entry gets "power outlet 1.1 answered error status NoAccess (6), index 1". The target is
   `outlet <device index>.<outlet number>`, the index the command's OID writes. A later power on or
-  off (or cycle) of that outlet that the unit accepts resolves it.
+  off (or cycle) of that outlet that the unit accepts resolves it. Every accepted outlet command
+  now sets `Okay`.
 - An outlet command with no reply still raises the momentary `unacknowledged-command` issue, "The
   power on command for outlet Load 1 was not acknowledged".
 
@@ -494,7 +513,7 @@ was not acknowledged: HTTP 403" or "…: the reply was 'Error'", with no audit o
   `rejected-command:power Output 6` (or `buzzer circuit <n>`, or `silence buzzer`), "<Name>
   rejected power Output 6 with 'Error'", and sets `Okay`. The audit entry gets "power Output 6
   answered 'Error'". The `Success!` reply to a later command with the same action and target
-  resolves it. A reboot's off and on are both `power`.
+  resolves it. A reboot's off and on are both `power`. A `Success!` reply now sets `Okay`.
 - An HTTP error status still raises the momentary `unacknowledged-command` issue, "The power on
   command for outlet Output 6 was not acknowledged: HTTP 403", and doesn't set `Okay`.
 - A command with no reply still raises the momentary `unacknowledged-command` issue, "The power on
@@ -510,7 +529,8 @@ HTTP 403", with no audit outcome.
   1789241795392`, "<Name> rejected stream 1789241795392 with HTTP 403", and sets `Okay`. The audit
   entry gets "stream 1789241795392 answered HTTP 403". The commands are in [the other drivers'
   actions](#the-other-drivers-actions).
-- A 2xx answer to a later command with the same action and target resolves it.
+- A 2xx answer to a later command with the same action and target resolves it. A 2xx answer to a
+  command now sets `Okay`, where it used to leave communication as it was.
 
 ## A rejected read sets Okay
 

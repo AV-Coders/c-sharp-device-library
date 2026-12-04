@@ -18,8 +18,8 @@ Published to [nuget.org](https://www.nuget.org/packages/AVCoders.MediaPlayer). S
     p.7) and answers the oldest command waiting with that code. The ACK to a Get LO and to a Set LO are the same bytes
     (pp.10 and 13), so send order tells them apart. A framed NAK also echoes the parameters sent (p.7), so it answers
     the oldest command with that code that was sent with parameters when it carries any, and without when it carries
-    none: the NAK to a Get LO (p.13) never answers a waiting Set LO. A poll while the connection is down forgets every
-    command waiting
+    none: the NAK to a Get LO (p.13) never answers a waiting Set LO. A change of connection state, and a poll while
+    the connection is down, forget every command waiting
   - A framed NAK to a control command raises the ongoing `rejected-command:<command>` issue, "<name> rejected record
     with 55-F0-04-01-15-52-43-0D", Major unless the room program sets another severity for the action, and the
     action's audit entry gets `Rejected`, "record answered <reply>". While it's Major or Critical, communication shows
@@ -46,8 +46,9 @@ Published to [nuget.org](https://www.nuget.org/packages/AVCoders.MediaPlayer). S
   - An error to record, stop, pause or the marker raises the ongoing `rejected-command:<command>` issue, "<name>
     rejected record with E14 (Not valid for this configuration)", Major unless the room program sets another severity
     for the action, then sets communication to `Okay`. The action's audit entry gets `Rejected`, "record answered E14
-    (Not valid for this configuration)". The tagged reply to a later command of the same kind (`RcdrY1`, `RcdrY0`,
-    `RcdrY2` or `RcdrB`) resolves it; other commands, polls and reconnects leave it open. The actions are
+    (Not valid for this configuration)". The tagged reply to record, stop, pause or the marker sets communication
+    to `Okay`, and the one to a later command of the same kind (`RcdrY1`, `RcdrY0`, `RcdrY2` or `RcdrB`) resolves the
+    issue; other commands, polls and reconnects leave it open. The actions are
     `Recorder.RecordAction` "record", `Recorder.StopAction` "stop", `Recorder.PauseAction` "pause" and
     `Recorder.MarkerAction` "marker", with no target
   - An error to verbose mode or a poll is logged as a Warning with the code and the command, and an error with no
@@ -76,7 +77,8 @@ Published to [nuget.org](https://www.nuget.org/packages/AVCoders.MediaPlayer). S
   - A command answered with a non-2xx status raises the ongoing `rejected-command:<command>` issue, "<name> rejected
     stream 1789241795392 with HTTP 403", Major unless the room program sets another severity for the action, then
     sets communication to `Okay`. The action's audit entry gets `Rejected`, "stream 1789241795392 answered HTTP 403".
-    A 2xx answer to a later command with the same action and target resolves it
+    A 2xx answer sets communication to `Okay`, and one to a later command with the same action and target resolves
+    the issue
   - The actions are public constants: `Recorder.RecordAction` "record", `Recorder.StopAction` "stop",
     `SwitchSceneAction` "switch scene", `TakePreviewAction` "take preview", `QuickSwitchAction` "quick switch",
     `FadeToBlackAction` "fade to black", `FreezeAction` "freeze" and `StopAllStreamsAction` "stop all streams", with

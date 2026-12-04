@@ -624,6 +624,25 @@ public class DeviceBaseTest
     }
 
     [Fact]
+    public void RecoveringFromNotRespondingThroughTheAcceptingReply_AnnouncesOkayOnly()
+    {
+        var client = new TestClient();
+        client.Establish();
+        var device = new TestDevice("Test Device", client);
+        device.RejectCommand(null, new ControlCommand("power"), "ERR 3");
+        for (var i = 0; i <= DeviceBase.MaxSilentPolls; i++)
+            device.Poll();
+        Assert.Equal(CommunicationState.NotResponding, device.CommunicationState);
+        var announced = new List<CommunicationState>();
+        device.CommunicationStateHandlers += announced.Add;
+
+        device.AcceptCommand(new ControlCommand("power"));
+
+        Assert.Equal([CommunicationState.Okay], announced);
+        Assert.Empty(device.GetOngoingIssues());
+    }
+
+    [Fact]
     public void ACommandRejectedWhileAnotherChangeIsBeingDelivered_AnnouncesOnlyDegraded()
     {
         var announced = new List<CommunicationState>();

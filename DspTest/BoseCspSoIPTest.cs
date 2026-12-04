@@ -316,6 +316,23 @@ public class BoseCspSoIPTest
     }
 
     [Fact]
+    public void Nak01_ToAQuery_RecordsTheRejectionOnTheQuerysAuditEntry()
+    {
+        var (dsp, client) = CreateConnected();
+        var target = $"Bose-{Guid.NewGuid()}";
+        Trigger.Start();
+        Audit.Record(target, "Add Lobby");
+        dsp.AddControl(_volumeLevelHandler.Object, "Lobby");
+        Trigger.Start();
+
+        client.ResponseHandlers!.Invoke("\u001501\r");
+
+        var outcome = Assert.Single(Assert.Single(Audit.GetEntries(), entry => entry.Target == target).Outcomes);
+        Assert.Equal((AuditOutcomeKind.Rejected, "GA\"Lobby Gain\">1 answered NAK 01: no module has that name, or the name is a duplicate"),
+            (outcome.Kind, outcome.Detail));
+    }
+
+    [Fact]
     public void AnyOtherNak_ToAQuery_RaisesNothingAndSetsOkay()
     {
         var (dsp, client) = CreateConnected();

@@ -192,7 +192,6 @@ public class LGCommercial : Display, ISetTopBox
         }
         if (status != Acknowledged)
             return;
-        CommunicationState = CommunicationState.Okay;
         ProcessAcceptance(command);
 
         switch (command)
@@ -247,7 +246,10 @@ public class LGCommercial : Display, ISetTopBox
     {
         var sent = _commands.TakeReply(command => command.Header[ReplyLetterIndex] == reply);
         if (sent?.Command.Control is not { } control)
+        {
+            CommunicationState = CommunicationState.Okay;
             return;
+        }
         using (Trigger.Resume(sent.TriggerId))
         using (PushProperties())
             ReportCommandAccepted(control);

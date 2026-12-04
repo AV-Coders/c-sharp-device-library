@@ -20,7 +20,12 @@ public class LgCommercialRejectionTest
 
     public LgCommercialRejectionTest()
     {
-        _display = new LGCommercial(_mockClient.Object, "Test display", null, null, 0, _time);
+        _display = new TestableLgCommercial(_mockClient.Object, _time);
+    }
+
+    private class TestableLgCommercial(TcpClient client, TimeProvider time) : LGCommercial(client, "Test display", null, null, 0, time)
+    {
+        protected override void RestartPolling() { }
     }
 
     private void Reply(string reply) => _mockClient.Object.ResponseHandlers!.Invoke(reply);

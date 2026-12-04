@@ -46,15 +46,15 @@ public class SonySimpleIPControlTest
     }
 
     [Fact]
-    public void SendCommand_ReportsCommunicationHasFailed()
+    public void ASendThatThrows_ReportsCommunicationHasFailed_AndLeavesTheCommandUntracked()
     {
-        string input = "Foo";
-
         _mockClient.Setup(client => client.Send(It.IsAny<string>())).Throws(new IOException("Oh No!"));
-        var method = typeof(SonySimpleIpControl).GetMethod("SendCommand", BindingFlags.Instance | BindingFlags.NonPublic);
 
-        method?.Invoke(_sonyTv, [input]);
+        _sonyTv.SetVolume(50);
+
         Assert.Equal(CommunicationState.Error, _sonyTv.CommunicationState);
+        Feed("*SAVOLUFFFFFFFFFFFFFFFF\n");
+        Assert.DoesNotContain(_sonyTv.GetOngoingIssues(), issue => issue.Key == "rejected-command:volume");
     }
 
     [Fact]

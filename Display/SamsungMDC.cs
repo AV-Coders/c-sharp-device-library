@@ -240,13 +240,26 @@ public class SamsungMdc : Display
         SendByteArray([..query, GenerateChecksum(query)]);
     }
 
-    private void SendPoll(byte command, byte[] poll)
+    private void SendPoll(byte command, byte[] poll) => SendTracked(new MdcCommand(command, null), poll);
+
+    private void SendTracked(MdcCommand command, byte[] bytes)
     {
+        Exception? failure = null;
         lock (_sendLock)
         {
-            _commands.Add(new MdcCommand(command, null));
-            SendByteArray(poll);
+            _commands.Add(command);
+            try
+            {
+                CommunicationClient.Send(bytes);
+            }
+            catch (Exception e)
+            {
+                _commands.TakeReply(tracked => ReferenceEquals(tracked, command));
+                failure = e;
+            }
         }
+        if (failure != null)
+            ReportSendFailure(failure);
     }
 
     private void SendByteArray(byte[] bytes)
@@ -257,9 +270,14 @@ public class SamsungMdc : Display
         }
         catch (Exception e)
         {
-            LogException(e);
-            ReportCommunicationError($"A send failed: {e.Message}");
+            ReportSendFailure(e);
         }
+    }
+
+    private void ReportSendFailure(Exception e)
+    {
+        LogException(e);
+        ReportCommunicationError($"A send failed: {e.Message}");
     }
 
     private void PowerCommand(byte data)
@@ -267,11 +285,7 @@ public class SamsungMdc : Display
         byte[] commandWithoutChecksum = [Header, PowerControlCommand, _displayId, DataLength1, data];
         byte[] commandWithChecksum =
             [Header, PowerControlCommand, _displayId, DataLength1, data, GenerateChecksum(commandWithoutChecksum)];
-        lock (_sendLock)
-        {
-            _commands.Add(new MdcCommand(PowerControlCommand, new ControlCommand(PowerAction)));
-            SendByteArray(commandWithChecksum);
-        }
+        SendTracked(new MdcCommand(PowerControlCommand, new ControlCommand(PowerAction)), commandWithChecksum);
     }
 
     protected override void DoPowerOn() => PowerCommand(0x01);
@@ -347,7 +361,6 @@ public class SamsungMdc : Display
                 return;
             }
 
-            CommunicationState = CommunicationState.Okay;
             ProcessAcceptance(response[CommandIndex]);
 
             switch (response[CommandIndex])
@@ -384,8 +397,7 @@ public class SamsungMdc : Display
                     break;
                 case VolumeControlCommand:
                     Volume = response[6];
-                    _volumePollPending = false;
-                    ResolveIssue(UnansweredVolumeIssueKey);
+                    VolumePollAnswered();
                     break;
                 case MuteControlCommand:
                     AudioMute = response[6] switch
@@ -410,7 +422,10 @@ public class SamsungMdc : Display
     {
         var sent = _commands.TakeReply(tracked => tracked.Command == command);
         if (sent?.Command.Control is not { } control)
+        {
+            CommunicationState = CommunicationState.Okay;
             return;
+        }
         using (Trigger.Resume(sent.TriggerId))
         using (PushProperties())
             ReportCommandAccepted(control);
@@ -479,7 +494,15 @@ public class SamsungMdc : Display
                 ReportCommandRejected(sent.TriggerId, control, raw);
             return;
         }
+        if (command == VolumeControlCommand)
+            VolumePollAnswered();
         ReportReadRejected(sent.TriggerId, $"0x{command:X2}", raw);
+    }
+
+    private void VolumePollAnswered()
+    {
+        _volumePollPending = false;
+        ResolveIssue(UnansweredVolumeIssueKey);
     }
 
     private void ProcessReadNak(byte[] response)
@@ -618,11 +641,7 @@ public class SamsungMdc : Display
         byte[] commandWithoutChecksum = [Header, command, _displayId, DataLength1, data];
         byte[] commandWithChecksum =
             [Header, command, _displayId, DataLength1, data, GenerateChecksum(commandWithoutChecksum)];
-        lock (_sendLock)
-        {
-            _commands.Add(new MdcCommand(command, new ControlCommand(action)));
-            SendByteArray(commandWithChecksum);
-        }
+        SendTracked(new MdcCommand(command, new ControlCommand(action)), commandWithChecksum);
     }
 
     protected override void DoSetInput(Input input) => sendCommandWithOneDataLength(InputControlCommand, InputDictionary[input], InputAction);

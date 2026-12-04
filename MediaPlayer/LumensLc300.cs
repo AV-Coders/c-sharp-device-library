@@ -71,8 +71,15 @@ public class LumensLc300 : Recorder
     public LumensLc300(string name, CommunicationClient client) : base(name, client)
     {
         CommunicationClient.ResponseByteHandlers += HandleResponse;
+        CommunicationClient.ConnectionStateHandlers += HandleConnectionState;
         _pollWorker = new ThreadWorker(Poll, TimeSpan.FromSeconds(10));
         _pollWorker.Restart();
+    }
+
+    private void HandleConnectionState(ConnectionState connectionState)
+    {
+        lock (_sendLock)
+            _sent.Clear();
     }
 
     private void HandleResponse(byte[] response)
@@ -168,13 +175,14 @@ public class LumensLc300 : Recorder
         }
 
         var sent = _sent.TakeReply(command => command.Code == code);
-        CommunicationState = CommunicationState.Okay;
         if (sent?.Command.Control is { } control)
         {
             using (Trigger.Resume(sent.TriggerId))
             using (PushProperties())
                 ReportCommandAccepted(control);
         }
+        else
+            CommunicationState = CommunicationState.Okay;
         if (frame.Length != ReplyLength)
             return;
 
@@ -228,7 +236,8 @@ public class LumensLc300 : Recorder
         {
             if (CommunicationClient.ConnectionState != ConnectionState.Connected)
             {
-                _sent.Clear();
+                lock (_sendLock)
+                    _sent.Clear();
                 return Task.CompletedTask;
             }
         

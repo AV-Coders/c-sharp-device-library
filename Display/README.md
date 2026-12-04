@@ -108,7 +108,7 @@ Requests awaiting a reply are forgotten on every change of connection state. Wit
 
 ## Rejected commands
 
-`LGCommercial`, `SamsungMdc` and `PhilipsSICP` track their control commands and their power, input, volume and mute polls together, in send order, with `SentCommandTracker`. Each NG, NAK, NACK or NAV goes to the command it answers: on LG the oldest command waiting with that reply letter (`ka` power and `ma` channel both answer `a`), on Samsung the oldest with that command byte, and on Philips the oldest command waiting. A command waits 1 s for its reply on LG and Samsung, and 3 s on Philips.
+`LGCommercial`, `SamsungMdc` and `PhilipsSICP` track their control commands and their power, input, volume and mute polls together, in send order, with `SentCommandTracker`. Each NG, NAK, NACK or NAV goes to the command it answers: on LG the oldest command waiting with that reply letter (`ka` power and `ma` channel both answer `a`), on Samsung the oldest with that command byte, and on Philips the oldest command waiting. A command waits 1 s for its reply on LG and Samsung, and 3 s on Philips. Samsung and `SonySimpleIpControl` track a command and send it under one lock, and a command whose send throws isn't kept waiting. A Samsung NAK to the volume poll counts as its answer, so it never raises `unanswered-volume`.
 
 `SonySimpleIpControl` keeps each command it sends for 8 s, tracking and sending it under one lock, and gives an answer to the oldest command waiting with that four-letter command. An answer of `FFFFFFFFFFFFFFFF` or `NNNNNNNNNNNNNNNN` to a control command rejects it. `BarcoPulse` matches each reply to its request by id, as described above.
 

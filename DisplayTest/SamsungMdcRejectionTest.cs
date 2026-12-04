@@ -5,6 +5,7 @@ namespace AVCoders.Display.Tests;
 public class SamsungMdcRejectionTest : SamsungPollBench
 {
     private const byte InputCommand = 0x14;
+    private const byte VolumeCommand = 0x12;
     private const byte Hdmi2 = 0x23;
 
     private void RejectPowerOn()
@@ -48,6 +49,17 @@ public class SamsungMdcRejectionTest : SamsungPollBench
 
         Assert.Empty(_samsungMdc.GetOngoingIssues());
         Assert.Equal(CommunicationState.Okay, _samsungMdc.CommunicationState);
+    }
+
+    [Fact]
+    public async Task RejectedVolumePoll_CountsAsAnswered_SoTheUnansweredVolumeIssueIsNeverRaised()
+    {
+        _powerReply = PowerOnReply;
+        _replies[VolumeCommand] = Nak(VolumeCommand);
+
+        await UntilPowerPolled(4);
+
+        Assert.DoesNotContain(_samsungMdc.GetIssues(), issue => issue.Key == "unanswered-volume");
     }
 
     [Fact]

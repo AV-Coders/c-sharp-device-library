@@ -162,7 +162,7 @@ public class QsysEcp : QsysDsp
     private readonly object _metersLock = new();
     private readonly Regex _responseParser;
     private readonly Regex _badIdParser;
-    private readonly Regex _readOnlyParser = new("^[a-z_]+\\s\"([^\"]*)\"", RegexOptions.None, RegexTimeout);
+    private readonly Regex _readOnlyParser = new("^[a-z_]+\\s\"([^\"]+)\"", RegexOptions.None, RegexTimeout);
     private readonly Dictionary<string, string?> _setsAwaitingReply = new();
     private readonly object _setsLock = new();
     private readonly Regex _statusParser = new("^sr \"(?<design>[^\"]*)\" \"(?<id>[^\"]*)\" (?<primary>[01]) (?<active>[01])$", RegexOptions.None, RegexTimeout);
@@ -337,6 +337,8 @@ public class QsysEcp : QsysDsp
         }
 
         string controlName = badId.Groups[1].Value;
+        lock (_setsLock)
+            _setsAwaitingReply.Remove(controlName);
         Controls.ShowBadControl(controlName, $"{BadControlIssuePrefix}{controlName}", $"Invalid named control {controlName}: {line}");
     }
 

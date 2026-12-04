@@ -458,10 +458,10 @@ public class PjLink : Display
             switch (value)
             {
                 case "OK":
-                    OnAcceptedAnswer();
                     ClearCommandIssues(command);
                     if (ControlCommands.TryGetValue(command, out var accepted))
                         ReportCommandAccepted(accepted);
+                    OnAcceptedAnswer();
                     return;
                 case "ERR1":
                     HandleUnsupported(command);

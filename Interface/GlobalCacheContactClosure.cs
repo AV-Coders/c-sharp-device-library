@@ -188,10 +188,11 @@ public class GlobalCacheContactClosure : DeviceBase
         var sent = _sent.TakeReply(command => command.Split(FieldSeparator)[AddressField] == address);
         using (Trigger.Resume(sent?.TriggerId))
         {
-            CommunicationState = CommunicationState.Okay;
             if (sent?.Command.StartsWith(SetStateCommand, StringComparison.Ordinal) == true)
                 using (PushProperties())
                     ReportCommandAccepted(new ControlCommand(SetRelayAction, address));
+            else
+                CommunicationState = CommunicationState.Okay;
             SetDetail($"{RelayLabelPrefix}{address}", value switch
             {
                 ClosedValue => ClosedText,

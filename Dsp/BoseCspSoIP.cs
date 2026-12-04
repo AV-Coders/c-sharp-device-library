@@ -159,20 +159,24 @@ public class BoseCspSoIP : Dsp
             return;
         }
 
-        CommunicationState = CommunicationState.Okay;
         if (reply.Groups[AckGroup].Success)
+        {
             HandleAck();
-        else
-            HandleQueryReply(reply.Groups[ModuleGroup].Value, reply.Groups[IndexGroup].Value, reply.Groups[ValueGroup].Value);
+            return;
+        }
+        CommunicationState = CommunicationState.Okay;
+        HandleQueryReply(reply.Groups[ModuleGroup].Value, reply.Groups[IndexGroup].Value, reply.Groups[ValueGroup].Value);
     }
 
     private void HandleAck()
     {
-        if (TakeNextCommand() is not { } command)
-            return;
-        _modules.ControlReported(command.Module);
-        if (command.Control is { } control)
+        var command = TakeNextCommand();
+        if (command != null)
+            _modules.ControlReported(command.Module);
+        if (command?.Control is { } control)
             ReportCommandAccepted(control);
+        else
+            CommunicationState = CommunicationState.Okay;
     }
 
     private void HandleNak(string code)
@@ -191,9 +195,12 @@ public class BoseCspSoIP : Dsp
                 ReportCommandRejected(command.TriggerId, control, reply);
             else if (code == InvalidModuleName)
             {
-                _modules.ShowBadControl(command.Module, $"{BadControlIssuePrefix}{command.Module}",
-                    $"The CSP rejected the read of {command.Module} ({command.Command.TrimEnd('\r')}) with {reply}");
+                using (Trigger.Resume(command.TriggerId))
+                using (PushProperties("HandleNak"))
+                    _modules.ShowBadControl(command.Module, $"{BadControlIssuePrefix}{command.Module}",
+                        $"The CSP rejected the read of {command.Module} ({command.Command.TrimEnd('\r')}) with {reply}");
                 CommunicationState = CommunicationState.Okay;
+                Audit.RecordOutcome(command.TriggerId, AuditOutcomeKind.Rejected, Name, $"{command.Command.TrimEnd('\r')} answered {reply}");
             }
             else
                 ReportReadRejected(command.TriggerId, command.Command.TrimEnd('\r'), reply);

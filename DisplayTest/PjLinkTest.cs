@@ -1503,6 +1503,21 @@ public class PjLinkLogTest
     }
 
     [Fact]
+    public void HandleResponse_Err2ToASet_LogsTheIssueUnderTheSetsTriggerId()
+    {
+        var (client, display, logs) = CreateDisplayWithCapturedLogs();
+        client.Object.ResponseHandlers?.Invoke("PJLINK 0\r%1CLSS=1\r%1INST=31 32\r");
+        var setTrigger = Trigger.Start();
+        display.SetInput(Input.Hdmi2);
+        Trigger.Start();
+
+        client.Object.ResponseHandlers?.Invoke("%1INPT=ERR2\r");
+
+        var log = Assert.Single(logs.Logs, l => l.Message == "Test display rejected input with ERR2");
+        Assert.Equal(setTrigger, log.TriggerId);
+    }
+
+    [Fact]
     public void HandleResponse_UnknownPowerCode_ReportsUnknownAndLogsTheCode()
     {
         var (client, display, logs) = CreateDisplayWithCapturedLogs();

@@ -349,7 +349,7 @@ public class QsysQrc : QsysDsp
         bool logonFailing;
         lock (_lock)
             logonFailing = _logonFailing;
-        if (!logonFailing && reply[ErrorField] is not JsonObject)
+        if (!logonFailing && reply[MethodField] != null)
             CommunicationState = CommunicationState.Okay;
 
         switch (reply[MethodField]?.ToString())
@@ -388,6 +388,8 @@ public class QsysQrc : QsysDsp
                 lock (_lock)
                     _logonAttempts = 0;
             }
+            if (!logonFailing && request?.Method != ComponentSetMethod)
+                CommunicationState = CommunicationState.Okay;
 
             var result = reply[ResultField];
             if (result is JsonObject poll && poll[ChangesField] is JsonArray changes)
@@ -425,7 +427,7 @@ public class QsysQrc : QsysDsp
         int? code = error[CodeField] is JsonValue codeValue && codeValue.TryGetValue<int>(out var number) ? number : null;
         if (request?.Method == StatusGetMethod)
             StatusAnswered();
-        if (logonFailing && request?.Method != LogonMethod && code != LogonRequiredErrorCode)
+        if (logonFailing && request?.Method != LogonMethod && (request == null || code != LogonRequiredErrorCode))
         {
             if (request?.Method == GetComponentsMethod)
                 ForgetComponentListRequest(request);
@@ -488,11 +490,12 @@ public class QsysQrc : QsysDsp
         {
             foreach (var controlName in request.Controls)
                 Controls.ShowBadControl(controlName, $"{BadControlIssuePrefix}{controlName}", $"The Core doesn't know the control {controlName}: {message}");
+            CommunicationState = CommunicationState.Okay;
             return;
         }
-        ReportCommandAccepted(request.Set!.Control);
         foreach (var controlName in request.Controls)
             Controls.ControlReported(controlName);
+        ReportCommandAccepted(request.Set!.Control);
     }
 
     private static HashSet<string> UnknownControlNames(JsonArray unknown) =>

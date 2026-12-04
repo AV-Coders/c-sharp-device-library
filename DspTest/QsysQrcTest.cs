@@ -453,6 +453,22 @@ public class QsysQrcTest
     }
 
     [Fact]
+    public void ALogonRequiredErrorForNoRequestWhileTheLogonIsFailing_RaisesNothingAndKeepsTheCommunicationStateInError()
+    {
+        Receive(EngineStatus);
+        Fail("Logon", -32602, "Invalid params");
+        var states = new List<CommunicationState>();
+        _dsp.CommunicationStateHandlers += state => states.Add(state);
+
+        Receive(ErrorReply(9999, QsysQrc.LogonRequiredErrorCode, "Logon required"));
+
+        Assert.DoesNotContain(_dsp.GetIssues(), issue => issue.Key.StartsWith(DeviceBase.RejectedCommandIssueKey));
+        Assert.Single(_dsp.GetOngoingIssues(), issue => issue.Key == QsysQrc.LoginIssueKey);
+        Assert.Equal(CommunicationState.Error, _dsp.CommunicationState);
+        Assert.Empty(states);
+    }
+
+    [Fact]
     public void ALogonRefusedWithAnError_DoesNotSetOkayAfterTheLoginIssue()
     {
         LogOn();

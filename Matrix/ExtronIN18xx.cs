@@ -140,6 +140,13 @@ public partial class ExtronIn18Xx : ExtronSisMatrix
 
     private void ProcessResponse(string line)
     {
+        if (line.StartsWith(AutoSwitchPriorityTag) || line.StartsWith(AutoSwitchTimeoutTag))
+        {
+            CommunicationState = CommunicationState.Okay;
+            using (PushProperties())
+                LogDebug("Ignoring {Line}: only the auto switch mode is tracked", line);
+            return;
+        }
         using var reply = TakeReply(line);
         using var scope = PushProperties();
         if (ModelRegex().Match(line) is { Success: true } model)
@@ -160,8 +167,6 @@ public partial class ExtronIn18Xx : ExtronSisMatrix
             HandleOutputHotplug(line[5..]);
         else if (line.StartsWith("VnamI"))
             HandleInputName(line[5..]);
-        else if (line.StartsWith(AutoSwitchPriorityTag) || line.StartsWith(AutoSwitchTimeoutTag))
-            LogDebug("Ignoring {Line}: only the auto switch mode is tracked", line);
         else if (Settings.FirstOrDefault(candidate => candidate.Read.IsAnsweredBy(line)) is { } setting)
             _settings.Handle(setting, line, line[setting.Read.ReplyTag.Length..].Trim());
         else if (AllOutputsVideoMuteRegex().Match(line) is { Success: true } allOutputsMute)

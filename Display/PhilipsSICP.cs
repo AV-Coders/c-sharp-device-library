@@ -45,6 +45,7 @@ public class PhilipsSICP : Display
     private static readonly PhilipsRead[] OffReads = [ModelNumberRead, FirmwareRead, BuildDateRead, SerialRead, TemperatureRead];
 
     private readonly object _readsLock = new();
+    private readonly object _sendLock = new();
     private readonly HashSet<PhilipsRead> _owedIdentity = [..IdentityReads];
     private readonly Dictionary<PhilipsRead, int> _missedReplies = new();
     private readonly SentCommandTracker<PhilipsCommand> _sent;
@@ -187,7 +188,6 @@ public class PhilipsSICP : Display
         switch (response[DataIndex])
         {
             case Acknowledged:
-                CommunicationState = CommunicationState.Okay;
                 ProcessAcceptance();
                 break;
             case NotAcknowledged:
@@ -201,7 +201,10 @@ public class PhilipsSICP : Display
     {
         var sent = _sent.TakeReply(command => command.Control != null);
         if (sent?.Command.Control is not { } control)
+        {
+            CommunicationState = CommunicationState.Okay;
             return;
+        }
         using (Trigger.Resume(sent.TriggerId))
         using (PushProperties())
             ReportCommandAccepted(control);
@@ -332,7 +335,8 @@ public class PhilipsSICP : Display
 
     protected override void HandleConnectionState(ConnectionState connectionState)
     {
-        _sent.Clear();
+        lock (_sendLock)
+            _sent.Clear();
         if (connectionState != ConnectionState.Connected)
             return;
         lock (_readsLock)
@@ -429,9 +433,12 @@ public class PhilipsSICP : Display
         byte checksum = GenerateChecksum(payload);
         payload[messageSize - 1] = checksum;
         // SICP V2.10 p9: a command addressed to a group (1-254) gets no ACK or report
-        if (groupId == PollGroup)
-            Track(command);
-        CommunicationClient.Send(payload);
+        lock (_sendLock)
+        {
+            if (groupId == PollGroup)
+                Track(command);
+            CommunicationClient.Send(payload);
+        }
     }
 
     private void Track(PhilipsCommand command)

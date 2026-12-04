@@ -877,6 +877,17 @@ public class ExtronIn18XxTest
     }
 
     [Fact]
+    public void AnUnsolicitedAutoSwitchPriorityReply_DoesNotAnswerAWaitingAutoSwitchSet()
+    {
+        _switcher.SetAutoSwitch(ExtronIn18Xx.AutoSwitchMode.LastConnected);
+        Respond("AuswP8 7 6 5 4 3 2 1\r\n");
+
+        Respond("E13\r\n");
+
+        Assert.Single(_switcher.GetOngoingIssues(), issue => issue.Key == "rejected-command:set Auto Switch");
+    }
+
+    [Fact]
     public void UnrecognisedSettingReply_IsShownRaw()
     {
         Respond("SsavM1*7\r\n");

@@ -227,7 +227,8 @@ public class ExtronSmp351 : Recorder
 
     private void HandleConnectionState(ConnectionState connectionState)
     {
-        _sent.Clear();
+        lock (_sendLock)
+            _sent.Clear();
         if (connectionState != ConnectionState.Connected)
             return;
         lock (_verboseModeTimerLock)
@@ -364,9 +365,12 @@ public class ExtronSmp351 : Recorder
         }
         var sent = _sent.TakeReply(command => response.StartsWith(command.ReplyTag, StringComparison.Ordinal));
         using (Trigger.Resume(sent?.TriggerId))
+        {
+            if (sent != null && RecorderCommands.TryGetValue(sent.Command, out var control))
+                using (PushProperties())
+                    ReportCommandAccepted(control);
             HandleReply(response);
-        if (sent != null && RecorderCommands.TryGetValue(sent.Command, out var control))
-            ReportCommandAccepted(control);
+        }
     }
 
     private void HandleReply(string response)

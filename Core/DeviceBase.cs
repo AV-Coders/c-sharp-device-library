@@ -90,6 +90,7 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
     {
         CommunicationState = CommunicationState.Okay;
         using (Trigger.Resume(triggerId))
+        using (PushProperties())
             RaiseMomentaryIssue($"{rejectedBy} rejected {command} with {reply}", RejectedCommandIssueKey);
         Audit.RecordOutcome(triggerId, AuditOutcomeKind.Rejected, Name, $"{command} answered {reply}");
     }
@@ -114,6 +115,7 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
     {
         CommunicationState = CommunicationState.Okay;
         using (Trigger.Resume(triggerId))
+        using (PushProperties())
             LogInformation("{Name} rejected the read {Read} with {Reply}", Name, read, reply);
         Audit.RecordOutcome(triggerId, AuditOutcomeKind.Rejected, Name, $"{read} answered {reply}");
     }
@@ -122,11 +124,11 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
     {
         lock (_stateLock)
         {
-            if (!_rejectedCommands.Remove(command))
-                return;
-            _stateNotifications.Enqueue(() => ResolveIssue(RejectionIssueKey(command)));
+            if (_rejectedCommands.Remove(command))
+                _stateNotifications.Enqueue(() => ResolveIssue(RejectionIssueKey(command)));
         }
         NotifyStateChanges();
+        CommunicationState = CommunicationState.Okay;
     }
 
     public void SetRejectionSeverity(string action, IssueSeverity severity)
@@ -144,6 +146,7 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
     private void RaiseRejectionIssue(string? triggerId, ControlCommand command, string message, IssueSeverity severity)
     {
         using (Trigger.Resume(triggerId))
+        using (PushProperties())
             RaiseOngoingIssue(RejectionIssueKey(command), message, severity);
     }
 

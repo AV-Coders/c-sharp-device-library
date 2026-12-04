@@ -197,7 +197,12 @@ public class BiampTtp : Dsp
             if (connectionState == ConnectionState.Connected)
             {
                 lock (_outstandingCommandsLock)
+                {
                     _outstandingCommands.Clear();
+                    _currentQuery = null;
+                    lock (_interruptedQueryLock)
+                        _interruptedQuery = null;
+                }
                 lock (_missedRepliesLock)
                     _missedReplies.Clear();
                 ForgetTheKeepAlives();
@@ -212,18 +217,7 @@ public class BiampTtp : Dsp
         lock (_outstandingCommandsLock)
         {
             var outstanding = new OutstandingCommand(command, control, Trigger.Id, ++_sendOrder);
-            var interrupted = _currentQuery;
-            if (interrupted != null)
-            {
-                lock (_interruptedQueryLock)
-                {
-                    _interruptedQuery = interrupted;
-                    _interruptedAt = TimeProvider.GetTimestamp();
-                    _interruptedBefore = outstanding.Order;
-                }
-                _pendingQueries.Enqueue(interrupted);
-            }
-            _currentQuery = null;
+            InterruptTheCurrentQuery(outstanding);
             _outstandingCommands.Enqueue(outstanding);
             CommunicationClient.Send(command);
         }
@@ -233,9 +227,26 @@ public class BiampTtp : Dsp
     {
         lock (_outstandingCommandsLock)
         {
-            _outstandingCommands.Enqueue(new OutstandingCommand(subscription, null, Trigger.Id, ++_sendOrder));
+            var outstanding = new OutstandingCommand(subscription, null, Trigger.Id, ++_sendOrder);
+            InterruptTheCurrentQuery(outstanding);
+            _outstandingCommands.Enqueue(outstanding);
             CommunicationClient.Send(subscription);
         }
+    }
+
+    private void InterruptTheCurrentQuery(OutstandingCommand outstanding)
+    {
+        var interrupted = _currentQuery;
+        if (interrupted == null)
+            return;
+        lock (_interruptedQueryLock)
+        {
+            _interruptedQuery = interrupted;
+            _interruptedAt = TimeProvider.GetTimestamp();
+            _interruptedBefore = outstanding.Order;
+        }
+        _pendingQueries.Enqueue(interrupted);
+        _currentQuery = null;
     }
 
     private OutstandingCommand? TakeOutstandingCommand()
@@ -266,6 +277,16 @@ public class BiampTtp : Dsp
     {
         lock (_interruptedQueryLock)
             return _interruptedQuery != null && command.Order >= _interruptedBefore;
+    }
+
+    private Query? TakeTheQuery()
+    {
+        lock (_outstandingCommandsLock)
+        {
+            var current = _currentQuery;
+            _currentQuery = null;
+            return current ?? TakeInterruptedQuery();
+        }
     }
 
     private Query? TakeInterruptedQuery()
@@ -340,8 +361,11 @@ public class BiampTtp : Dsp
                 using (PushProperties("Poll"))
                 {
                     LogVerbose("Polling for {query}", query.DspCommand);
-                    _currentQuery = query;
-                    CommunicationClient.Send(query.DspCommand);
+                    lock (_outstandingCommandsLock)
+                    {
+                        _currentQuery = query;
+                        CommunicationClient.Send(query.DspCommand);
+                    }
                 }
                 await Task.Delay(QueryGap, TimeProvider, token);
             }
@@ -673,8 +697,7 @@ public class BiampTtp : Dsp
             HandleKeepAliveError(keepAlive, line);
             return;
         }
-        var current = _currentQuery ?? TakeInterruptedQuery();
-        _currentQuery = null;
+        var current = TakeTheQuery();
         using (Trigger.Resume(current?.TriggerId))
         using (PushProperties("HandleErrorReply"))
         {

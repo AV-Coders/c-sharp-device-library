@@ -224,7 +224,8 @@ public class BarcoPulse : Display
                 return;
             }
 
-            CommunicationState = CommunicationState.Okay;
+            if (sent?.Command.Control == null)
+                CommunicationState = CommunicationState.Okay;
             if (sent == null)
             {
                 LogDebug("A reply from the projector matches no request awaiting one: {Reply}", message.GetRawText());

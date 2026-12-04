@@ -42,10 +42,13 @@ public class LumensLc300RejectionTest
         Reply(RecordNak);
     }
 
-    private Task Poll(ConnectionState connectionState = ConnectionState.Connected)
-    {
+    private void SetConnectionState(ConnectionState connectionState) =>
         typeof(CommunicationClient).GetProperty(nameof(CommunicationClient.ConnectionState))!
             .SetValue(_mockClient.Object, connectionState);
+
+    private Task Poll()
+    {
+        SetConnectionState(ConnectionState.Connected);
         return (Task)typeof(LumensLc300).GetMethod("Poll", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(_recorder, [CancellationToken.None])!;
     }
@@ -104,7 +107,8 @@ public class LumensLc300RejectionTest
         Reply(LayoutOneNak);
         _recorder.SetLayout(1);
 
-        await Poll(ConnectionState.Disconnected);
+        SetConnectionState(ConnectionState.Disconnected);
+        SetConnectionState(ConnectionState.Connected);
         await Poll();
         Reply(LayoutOneAck);
 

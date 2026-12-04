@@ -790,13 +790,13 @@ public class SonyVisca : CameraBase, IDisposable
                 LogVerbose("Command acknowledged");
                 break;
             case 0x50:
-                CommunicationState = CommunicationState.Okay;
                 if (payload.Length == 3)
                 {
                     CompletePendingCommand(socket, sequenceNumber);
                     LogVerbose("Command complete");
                     return;
                 }
+                CommunicationState = CommunicationState.Okay;
                 AnswerPendingInquiry(payload, sequenceNumber);
                 break;
             case 0x60:
@@ -878,10 +878,11 @@ public class SonyVisca : CameraBase, IDisposable
     {
         lock (_pendingLock)
         {
-            if (!DeviceSendsResponses)
+            if (!DeviceSendsResponses || ConsumePendingCommand(socket, sequenceNumber) is not { } pending)
+            {
+                CommunicationState = CommunicationState.Okay;
                 return;
-            if (ConsumePendingCommand(socket, sequenceNumber) is not { } pending)
-                return;
+            }
             using (Trigger.Resume(pending.TriggerId))
             using (PushProperties("CompletePendingCommand"))
             {

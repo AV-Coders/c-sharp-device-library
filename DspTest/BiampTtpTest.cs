@@ -614,6 +614,21 @@ public class BiampTtpTest
     }
 
     [Fact]
+    public async Task HandleResponse_GivenAnErrorAfterAReconnectThatFollowedAnInterruptedQuery_GivesItToTheNewCommand()
+    {
+        var (client, dsp) = CreatePollingDsp();
+        await dsp.PollNow();
+        dsp.SetLevel(GainName, 50);
+        client.SetConnectionState(ConnectionState.Disconnected);
+        client.SetConnectionState(ConnectionState.Connected);
+        dsp.SetLevel(GainName, 0);
+
+        client.ResponseHandlers?.Invoke($"{GeneralFailureError}\r\n");
+
+        Assert.Single(dsp.GetOngoingIssues(), issue => issue.Key == $"rejected-command:set level {GainName} 1");
+    }
+
+    [Fact]
     public void HandleResponse_GivenAlreadySubscribedToASubscription_RaisesNoIssue()
     {
         var (client, dsp) = CreateConnectedDsp();
@@ -1368,6 +1383,24 @@ public class BiampTtpTest
 
             Assert.Equal(MinLevelQuery, client.Sent[^1]);
             Assert.Contains(_logs.Logs, x => x.Message == $"The interrupted query {MaxLevelQuery} was not answered, polling the next query");
+        }
+
+        [Fact]
+        public async Task ASubscriptionSentWhileAQueryIsInFlight_LeavesTheQuerysErrorToTheQuery()
+        {
+            var client = new TestTcpClient();
+            client.SetConnectionState(ConnectionState.Disconnected);
+            var dsp = Logged.Create(_logs, () => new TestableBiampTtp(client, _time));
+            dsp.AddControl(_volumeLevelHandler.Object, GainName);
+            SetPrivateField<CommunicationClient>(client, "_connectionState", ConnectionState.Connected);
+            await dsp.PollNow();
+            dsp.AddControl(_volumeLevelHandler.Object, RecMicLevel, 1);
+
+            client.ResponseHandlers?.Invoke($"{GeneralFailureError}\r\n");
+            client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+
+            Assert.Contains(_logs.Logs, x => x.Message == $"Test rejected the read {MaxLevelQuery.Trim()} with {GeneralFailureError}");
+            Assert.Contains(_logs.Logs, x => x.Message == $"The Tesira answered {RecMicLevelSubscription.Trim()} with {TesiraReplies.Ok}");
         }
 
         [Fact]

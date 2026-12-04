@@ -208,11 +208,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
     {
         if (IsUnsupported(command))
             return;
-        lock (_sendLock)
-        {
-            Track(command, null);
-            SendCommand(WrapMessage($"E{command}{EnquiryParameter}"));
-        }
+        SendTracked(command, null, WrapMessage($"E{command}{EnquiryParameter}"));
     }
 
     private void Control(string command, string parameter, ControlCommand control)
@@ -223,11 +219,7 @@ public class SonySimpleIpControl : Display, ISetTopBox
                 LogWarning("{Command} is not supported by this TV", command);
             return;
         }
-        lock (_sendLock)
-        {
-            Track(command, control);
-            SendCommand(WrapMessage($"C{command}{parameter}"));
-        }
+        SendTracked(command, control, WrapMessage($"C{command}{parameter}"));
     }
 
     private bool IsUnsupported(string command)
@@ -236,9 +228,33 @@ public class SonySimpleIpControl : Display, ISetTopBox
             return _unsupportedCommands.Contains(command);
     }
 
-    private void Track(string command, ControlCommand? control)
+    private void SendTracked(string command, ControlCommand? control, string message)
+    {
+        Exception? failure = null;
+        lock (_sendLock)
+        {
+            var tracked = Track(command, control);
+            try
+            {
+                CommunicationClient.Send(message);
+            }
+            catch (Exception e)
+            {
+                if (tracked)
+                    ForgetTheNewest(command);
+                failure = e;
+            }
+        }
+        if (failure == null)
+            return;
+        ReportCommunicationError($"A send failed: {failure.Message}");
+        LogException(failure);
+    }
+
+    private bool Track(string command, ControlCommand? control)
     {
         bool warn = false;
+        bool tracked = false;
         lock (_lock)
         {
             if (!_outstanding.TryGetValue(command, out var queue))
@@ -255,12 +271,23 @@ public class SonySimpleIpControl : Display, ISetTopBox
             else
             {
                 queue.Enqueue((control, DateTime.UtcNow, Trigger.Id));
+                tracked = true;
             }
         }
         if (warn)
         {
             using (PushProperties("Track"))
                 LogWarning("Too many unanswered {Command} requests; further answers are treated as untracked", command);
+        }
+        return tracked;
+    }
+
+    private void ForgetTheNewest(string command)
+    {
+        lock (_lock)
+        {
+            var queue = _outstanding[command];
+            _outstanding[command] = new Queue<(ControlCommand?, DateTime, string?)>(queue.Take(queue.Count - 1));
         }
     }
 
@@ -280,19 +307,6 @@ public class SonySimpleIpControl : Display, ISetTopBox
         var cutoff = DateTime.UtcNow - OutstandingExpiry;
         while (queue.Count > 0 && queue.Peek().SentAt < cutoff)
             queue.Dequeue();
-    }
-
-    private void SendCommand(string command)
-    {
-        try
-        {
-            CommunicationClient.Send(command);
-        }
-        catch (Exception e)
-        {
-            ReportCommunicationError($"A send failed: {e.Message}");
-            LogException(e);
-        }
     }
 
     private string WrapMessage(string message)
@@ -374,6 +388,11 @@ public class SonySimpleIpControl : Display, ISetTopBox
                 ReportCommandRejected(request?.TriggerId, control, value);
                 return;
             }
+            if (control != null && value == SuccessValue)
+            {
+                ReportCommandAccepted(control);
+                return;
+            }
 
             CommunicationState = CommunicationState.Okay;
             if (value == UnsupportedValue)
@@ -394,18 +413,10 @@ public class SonySimpleIpControl : Display, ISetTopBox
                 return;
             }
 
-            if (value == SuccessValue)
+            if (value == SuccessValue && request == null)
             {
-                if (control != null)
-                {
-                    ReportCommandAccepted(control);
-                    return;
-                }
-                if (request == null)
-                {
-                    LogDebug("Ignoring an unexpected ambiguous answer for {Command}", command);
-                    return;
-                }
+                LogDebug("Ignoring an unexpected ambiguous answer for {Command}", command);
+                return;
             }
 
             ApplyState(command, value);

@@ -39,6 +39,7 @@ public class QsysEcpTest
     private const string BlankBadControlKey = "bad-control:";
     private const string ShownBlankControlName = "\"\"";
     private const string InventedReadOnlyReplyNamingNoControl = "control_read_only\r\n";
+    private const string InventedReadOnlyReplyNamingAnEmptyControl = "control_read_only \"\"\r\n";
     private const string TipstaffMute = "master_tipstaff_mute";
     private const string AssociateMute = "master_associate_mute";
     private const string BlankNameBadIds =
@@ -643,6 +644,28 @@ public class QsysEcpTest
 
         var issue = Assert.Single(_dsp.GetIssues());
         Assert.Equal((DeviceBase.RejectedCommandIssueKey, IssueStatus.Momentary), (issue.Key, issue.Status));
+    }
+
+    [Fact]
+    public void HandleResponse_GivenAReadOnlyReplyNamingAnEmptyControl_RaisesTheMomentaryRejectedCommandIssue()
+    {
+        _mockClient.Object.ResponseHandlers!.Invoke(InventedReadOnlyReplyNamingAnEmptyControl);
+
+        var issue = Assert.Single(_dsp.GetIssues());
+        Assert.Equal((DeviceBase.RejectedCommandIssueKey, IssueStatus.Momentary), (issue.Key, issue.Status));
+    }
+
+    [Fact]
+    public void HandleResponse_GivenABadIdToASet_ForgetsTheSetSoALaterValueLeavesItsRejectionOpen()
+    {
+        _dsp.SetLevel(GainName, 50);
+        _mockClient.Object.ResponseHandlers!.Invoke("control_read_only \"Gain\"\r\n");
+        _dsp.SetLevel(GainName, 50);
+        _mockClient.Object.ResponseHandlers!.Invoke("bad_id \"Gain\"\r\n");
+
+        _mockClient.Object.ResponseHandlers!.Invoke($"cv \"{GainName}\" \"-6.40dB\" -6.4 0.989744\r\n");
+
+        Assert.Single(_dsp.GetOngoingIssues(), i => i.Key == "rejected-command:set Gain");
     }
 
     [Fact]

@@ -613,9 +613,10 @@ public class YamahaXmv : Dsp
         using (Trigger.Resume(sent?.TriggerId))
         using (PushProperties("HandleOk"))
         {
-            CommunicationState = CommunicationState.Okay;
             if (sent?.Command is { Name: SetCommand } set)
                 ReportCommandAccepted(SetControl(set.Target));
+            else
+                CommunicationState = CommunicationState.Okay;
             switch (tokens[1])
             {
                 case DeviceStatusCommand:
@@ -660,41 +661,43 @@ public class YamahaXmv : Dsp
                 ReportCommandRejected(sent.TriggerId, SetControl(set.Target), line);
                 return;
             }
-            CommunicationState = CommunicationState.Okay;
             if (sent == null)
-            {
                 RaiseMomentaryIssue($"The amp sent {line} when no {tokens[1]} command was awaiting a reply", ErrorReplyIssueKey,
                     IssueSeverity.Minor, EscalateAfterRepeats);
-                return;
-            }
-
-            var command = sent.Command;
-            Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{command.Text} answered {line}");
-            if (ReadFor(command.Key) is { } read)
-            {
-                if (RejectionCodes.Contains(code))
-                    ReadNotSupported(read, line);
-                else
-                    ReadMissed(read, line);
-                return;
-            }
-            if (command.Key == RunModeQuery)
-                RunModeAnswered();
-            if (command.Key == AlertStatusQuery)
-                ResolveIssue(UnansweredAlertStatusIssueKey);
-            if (command.Name == GetCommand && ParametersByAddress.TryGetValue(command.Target, out var parameter))
-            {
-                if (RejectionCodes.Contains(code) && ControlNames(parameter) is { Count: > 0 } names)
-                {
-                    foreach (var name in names)
-                        _controls.ShowBadControl(name, $"{BadControlIssuePrefix}{name}", $"The amp rejected the read of {name} ({command.Text}) with {line}");
-                    return;
-                }
-                if (!RejectionCodes.Contains(code))
-                    OweGet(command.Target);
-            }
-            RaiseMomentaryIssue($"The amp answered {command.Text} with {line}", ErrorReplyIssueKey, IssueSeverity.Minor, EscalateAfterRepeats);
+            else
+                HandleReadError(sent, code, line);
+            CommunicationState = CommunicationState.Okay;
         }
+    }
+
+    private void HandleReadError(SentCommand<XmvCommand> sent, string code, string line)
+    {
+        var command = sent.Command;
+        Audit.RecordOutcome(sent.TriggerId, AuditOutcomeKind.Rejected, Name, $"{command.Text} answered {line}");
+        if (ReadFor(command.Key) is { } read)
+        {
+            if (RejectionCodes.Contains(code))
+                ReadNotSupported(read, line);
+            else
+                ReadMissed(read, line);
+            return;
+        }
+        if (command.Key == RunModeQuery)
+            RunModeAnswered();
+        if (command.Key == AlertStatusQuery)
+            ResolveIssue(UnansweredAlertStatusIssueKey);
+        if (command.Name == GetCommand && ParametersByAddress.TryGetValue(command.Target, out var parameter))
+        {
+            if (RejectionCodes.Contains(code) && ControlNames(parameter) is { Count: > 0 } names)
+            {
+                foreach (var name in names)
+                    _controls.ShowBadControl(name, $"{BadControlIssuePrefix}{name}", $"The amp rejected the read of {name} ({command.Text}) with {line}");
+                return;
+            }
+            if (!RejectionCodes.Contains(code))
+                OweGet(command.Target);
+        }
+        RaiseMomentaryIssue($"The amp answered {command.Text} with {line}", ErrorReplyIssueKey, IssueSeverity.Minor, EscalateAfterRepeats);
     }
 
     private void HandleNotification(List<string> tokens, string line)
