@@ -20,9 +20,22 @@ public abstract class NecPollBench
     protected const string FirmwareQuery = "CA0200";
     protected const string MacAddressQuery = "C22000";
     protected const string SelfDiagnosisQuery = "B1";
+    protected const string PowerSaveModeQuery = "CA0B00";
+    protected const string AutoPowerSaveTimeQuery = "CA0B02";
+    protected const string AutoStandbyTimeQuery = "CA0B04";
+    protected const string SelectSensor1 = "02780001";
+    protected const string SelectSensor2 = "02780002";
+    protected const string SelectSensor3 = "02780003";
+    protected const string TemperatureQuery = "0279";
     protected const string PowerOffCommand = "C203D60004";
     protected const string SelectHdmi2Command = "00600012";
-    protected static readonly string[] ReadLabels = ["Model", "Serial Number", "Firmware", "MAC Address", "Self-Diagnosis", "Signal"];
+    protected static readonly string[] ReadLabels =
+    [
+        "Model", "Serial Number", "Firmware", "MAC Address", "Power Save Mode", "Auto Power Save Time", "Auto Standby Time", "Self-Diagnosis", "Signal",
+        "Temperature Sensor 1", "Temperature Sensor 2", "Temperature Sensor 3"
+    ];
+    protected static readonly string[] HealthQueries =
+        [SelfDiagnosisQuery, SelectSensor1, TemperatureQuery, SelectSensor2, TemperatureQuery, SelectSensor3, TemperatureQuery];
     protected static readonly byte[] CapturedPowerQuery = Convert.FromHexString("01302A304130360230314436031F0D");
     protected static readonly byte[] CapturedPowerOffReply =
         [0x01, 0x30, 0x30, 0x41, 0x42, 0x31, 0x32, 0x02, 0x30, 0x32, 0x30, 0x30, 0x44, 0x36, 0x30, 0x30, 0x30, 0x30, 0x30, 0x34, 0x30, 0x30, 0x30, 0x34, 0x03, 0x71, 0x0D];
@@ -77,13 +90,23 @@ public abstract class NecPollBench
         return _replies.GetValueOrDefault(message, []);
     }
 
+    protected static byte[] SensorSelected(int sensor) => Reply($"00027800" + "0003" + $"{sensor:X4}", 0x46);
+
+    protected static byte[] Temperature(string readout) => Reply("00027900" + "FFFF" + readout, 0x44);
+
     protected static byte[] Reply(string message, byte messageType = 0x42)
     {
         byte[] body = [0x30, 0x30, (byte)'A', messageType, ..Encoding.ASCII.GetBytes($"{message.Length + 2:X2}"), 0x02, ..Encoding.ASCII.GetBytes(message), 0x03];
         return [0x01, ..body, body.Aggregate((byte)0, (check, next) => (byte)(check ^ next)), 0x0D];
     }
 
-    private static string MessageOf(byte[] frame) => Encoding.ASCII.GetString(frame[8..^3]);
+    protected static string MessageOf(byte[] frame) => Encoding.ASCII.GetString(frame[8..^3]);
+
+    protected List<byte[]> SentFrames()
+    {
+        lock (_sent)
+            return _sent.ToList();
+    }
 
     protected List<string> Sent()
     {
@@ -116,6 +139,13 @@ public abstract class NecPollBench
         Answer(FirmwareQuery, Reply("CB02" + "00" + "00" + "R1.234AB"));
         Answer(MacAddressQuery, Reply("C320" + "00" + "0011AABBCCDD"));
         Answer(SelfDiagnosisQuery, Reply("A1" + "00"));
+        Answer(PowerSaveModeQuery, Reply("CB0B00" + "02"));
+        Answer(AutoPowerSaveTimeQuery, Reply("CB0B02" + "0C"));
+        Answer(AutoStandbyTimeQuery, Reply("CB0B04" + "78"));
+        Answer(SelectSensor1, SensorSelected(1));
+        Answer(SelectSensor2, SensorSelected(2));
+        Answer(SelectSensor3, SensorSelected(3));
+        Answer(TemperatureQuery, Temperature("0032"));
     }
 
     protected string Detail(string label) => _display.Details.Single(d => d.Label == label).Value;
@@ -136,8 +166,36 @@ public class NecUhdExternalControlDetailsTest() : NecPollBench(captureLogs: fals
 
         await UntilPowerPolled(2);
 
-        Assert.Equal([PowerQuery, ModelQuery, SerialQuery, FirmwareQuery, MacAddressQuery, SelfDiagnosisQuery, PowerQuery], Sent().Take(7));
+        Assert.Equal([PowerQuery, ModelQuery, SerialQuery, FirmwareQuery, MacAddressQuery, PowerSaveModeQuery, ..HealthQueries, PowerQuery], Sent());
         Assert.Equal(CapturedPowerQuery, FirstSent());
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_SendsAtMostFiveIdentityReadsAPoll_UntilAllAreRead()
+    {
+        AnswerEveryRead();
+
+        await UntilPowerPolled(4);
+
+        Assert.Equal(
+        [
+            PowerQuery, ModelQuery, SerialQuery, FirmwareQuery, MacAddressQuery, PowerSaveModeQuery, ..HealthQueries,
+            PowerQuery, AutoPowerSaveTimeQuery, AutoStandbyTimeQuery,
+            PowerQuery,
+            PowerQuery
+        ], Sent());
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenAMissedIdentityRead_AsksForItBeforeTheReadsNotYetAsked()
+    {
+        AnswerEveryRead();
+        AnswerInTurn(SerialQuery, [], [Reply("C316" + "31323334")]);
+
+        await UntilPowerPolled(3);
+
+        Assert.Equal([PowerQuery, SerialQuery, AutoPowerSaveTimeQuery, AutoStandbyTimeQuery, PowerQuery], Sent().Skip(13));
+        Assert.Equal("1234", Detail("Serial Number"));
     }
 
     [Fact]
@@ -155,8 +213,9 @@ public class NecUhdExternalControlDetailsTest() : NecPollBench(captureLogs: fals
     public async Task Poll_WhileOff_ReplacesNotReadYetWithTheValuesRead()
     {
         AnswerEveryRead();
+        AnswerInTurn(TemperatureQuery, [Temperature("0032")], [Temperature("FFCE")], [Temperature("FF92")]);
 
-        await UntilPowerPolled(2);
+        await UntilPowerPolled(3);
 
         Assert.Equal(
         [
@@ -164,8 +223,14 @@ public class NecUhdExternalControlDetailsTest() : NecPollBench(captureLogs: fals
             new DeviceDetail("Serial Number", "1234"),
             new DeviceDetail("Firmware", "R1.234AB"),
             new DeviceDetail("MAC Address", "0011AABBCCDD"),
+            new DeviceDetail("Power Save Mode", "Power Save Off"),
+            new DeviceDetail("Auto Power Save Time", "60 s"),
+            new DeviceDetail("Auto Standby Time", "600 s"),
             new DeviceDetail("Self-Diagnosis", "Normal"),
             new DeviceDetail("Signal", "Present"),
+            new DeviceDetail("Temperature Sensor 1", "25.0 °C"),
+            new DeviceDetail("Temperature Sensor 2", "-25.0 °C"),
+            new DeviceDetail("Temperature Sensor 3", "-55.0 °C"),
         ], _display.Details);
         Assert.Empty(_display.GetIssues());
     }
@@ -263,16 +328,138 @@ public class NecUhdExternalControlDetailsTest() : NecPollBench(captureLogs: fals
     [InlineData(SerialQuery, "C316", "Serial Number")]
     [InlineData(FirmwareQuery, "CB02" + "00" + "00", "Firmware")]
     [InlineData(MacAddressQuery, "C320" + "00", "MAC Address")]
+    [InlineData(PowerSaveModeQuery, "CB0B00", "Power Save Mode")]
+    [InlineData(AutoStandbyTimeQuery, "CB0B04", "Auto Standby Time")]
     public async Task Poll_WhileOff_GivenAnEmptyIdentityValue_ShowsTheRawReplyWithNoIssue(string query, string message, string label)
     {
         AnswerEveryRead();
         var reply = Reply(message);
         Answer(query, reply);
 
-        await UntilPowerPolled(2);
+        await UntilPowerPolled(3);
 
         Assert.Equal(Convert.ToHexString(reply), Detail(label));
         Assert.Empty(_display.GetIssues());
+    }
+
+    [Theory]
+    [InlineData("00FA", "125.0 °C")]
+    [InlineData("0032", "25.0 °C")]
+    [InlineData("0001", "0.5 °C")]
+    [InlineData("0000", "0.0 °C")]
+    [InlineData("FFFF", "-0.5 °C")]
+    [InlineData("FFCE", "-25.0 °C")]
+    [InlineData("FF92", "-55.0 °C")]
+    public async Task Poll_WhileOff_ShowsTheTemperatureReadout(string readout, string shown)
+    {
+        AnswerEveryRead();
+        Answer(TemperatureQuery, Temperature(readout));
+
+        await UntilPowerPolled(2);
+
+        Assert.Equal(shown, Detail("Temperature Sensor 1"));
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenAReplyWhoseCheckCodeIsACarriageReturn_ReadsTheWholeReply_AndTheReplyAfterIt()
+    {
+        AnswerEveryRead();
+        var serial = Reply("C316" + "30303439");
+        Assert.Equal(0x0D, serial[^2]);
+        Answer(SerialQuery, [..serial, ..CapturedPowerOffReply]);
+
+        await UntilPowerPolled(2);
+
+        Assert.Equal("0049", Detail("Serial Number"));
+        Assert.Equal(PowerState.Off, _display.PowerState);
+        Assert.Empty(_display.GetIssues());
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenAnUnlistedPowerSaveMode_ShowsTheRawMode()
+    {
+        AnswerEveryRead();
+        Answer(PowerSaveModeQuery, Reply("CB0B00" + "07"));
+
+        await UntilPowerPolled(2);
+
+        Assert.Equal("07", Detail("Power Save Mode"));
+        Assert.Empty(_display.GetIssues());
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenAnUnreadableTimeThreeTimesInARow_RaisesTheReadIssue()
+    {
+        AnswerEveryRead();
+        var unreadable = Reply("CB0B02" + "7");
+        Answer(AutoPowerSaveTimeQuery, unreadable);
+
+        await UntilPowerPolled(5);
+
+        var issue = Assert.Single(_display.GetOngoingIssues());
+        Assert.Equal("auto-power-save-time-read", issue.Key);
+        Assert.EndsWith(Convert.ToHexString(unreadable), issue.Message);
+        Assert.Equal(NotReadYet, Detail("Auto Power Save Time"));
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_SelectsEachTemperatureSensorWithASetParameter_AndReadsItWithAGetParameter()
+    {
+        AnswerEveryRead();
+
+        await UntilPowerPolled(2);
+
+        var frames = SentFrames();
+        Assert.Equal((byte)'E', frames.Single(frame => MessageOf(frame) == SelectSensor1)[4]);
+        Assert.All(frames.Where(frame => MessageOf(frame) == TemperatureQuery), frame => Assert.Equal((byte)'C', frame[4]));
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenNoReplyToASensorSelect_SkipsItsReadout_AndRaisesTheReadIssueOnTheThirdMissInARow()
+    {
+        AnswerEveryRead();
+        _replies.TryRemove(SelectSensor2, out _);
+
+        await UntilPowerPolled(2);
+        Assert.Equal([SelectSensor1, TemperatureQuery, SelectSensor2, SelectSensor3, TemperatureQuery], Sent().Where(HealthQueries.Contains).Skip(1));
+        Assert.Equal(NotReadYet, Detail("Temperature Sensor 2"));
+
+        await UntilPowerPolled(10);
+        var issue = Assert.Single(_display.GetOngoingIssues());
+        Assert.Equal("temperature-sensor-2-read", issue.Key);
+        Assert.Equal(IssueSeverity.Minor, issue.Severity);
+        Assert.Equal(3, TimesSent(SelectSensor2));
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenASensorSelectErrorResult_ShowsItIsNotSupportedWithNoIssue_AndStopsAskingUntilTheDisplayReconnects()
+    {
+        AnswerEveryRead();
+        var rejected = Reply("01" + "0278" + "00" + "0000" + "0000", 0x46);
+        Answer(SelectSensor3, rejected);
+
+        await UntilPowerPolled(6);
+
+        Assert.Equal(1, TimesSent(SelectSensor3));
+        Assert.Equal(2, TimesSent(SelectSensor1));
+        Assert.Equal(new DeviceDetail("Temperature Sensor 3", $"Not supported: {Convert.ToHexString(rejected)}", DetailTone.Normal),
+            _display.Details.Single(d => d.Label == "Temperature Sensor 3"));
+        Assert.Empty(_display.GetIssues());
+
+        _mockClient.Object.ConnectionStateHandlers!.Invoke(ConnectionState.Connected);
+        await Wait.UntilAsync(_time, PollStep, () => TimesSent(SelectSensor3) >= 2, "Sensor 3 was not selected again after reconnecting");
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenAnUnreadableTemperature_LeavesTheSensorNotReadYet()
+    {
+        AnswerEveryRead();
+        Answer(TemperatureQuery, Temperature("00G2"));
+
+        await UntilPowerPolled(2);
+
+        Assert.Equal(NotReadYet, Detail("Temperature Sensor 1"));
+        Assert.Empty(_display.GetOngoingIssues());
     }
 
     [Fact]

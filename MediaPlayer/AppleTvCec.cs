@@ -60,20 +60,6 @@ public class AppleTvCec : MediaPlayer, ISetTopBox
     public static readonly TimeSpan DefaultDuplicateResponseWindow = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan PollStartDelay = TimeSpan.FromSeconds(1);
 
-    private static readonly Dictionary<char, RemoteButton> NumberpadMap = new()
-    {
-        { '0', RemoteButton.Button0 },
-        { '1', RemoteButton.Button1 },
-        { '2', RemoteButton.Button2 },
-        { '3', RemoteButton.Button3 },
-        { '4', RemoteButton.Button4 },
-        { '5', RemoteButton.Button5 },
-        { '6', RemoteButton.Button6 },
-        { '7', RemoteButton.Button7 },
-        { '8', RemoteButton.Button8 },
-        { '9', RemoteButton.Button9 },
-    };
-
     private static readonly Dictionary<RemoteButton, char> RemoteButtonMap = new()
     {
         { RemoteButton.Enter, '\x00' },
@@ -580,8 +566,8 @@ public class AppleTvCec : MediaPlayer, ISetTopBox
 
     private async Task SendDigits(int channel)
     {
-        foreach (var c in channel.ToString())
-            await SendKey(RemoteButtonMap[NumberpadMap[c]]);
+        foreach (var button in Numberpad.Digits(channel))
+            await SendKey(RemoteButtonMap[button]);
     }
 
     public void ToggleSubtitles() => RemoteControlPassthrough(RemoteButtonMap[RemoteButton.Subtitle]);

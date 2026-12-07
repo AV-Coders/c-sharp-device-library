@@ -147,11 +147,11 @@ public class ColorlightDeviceControlProtocolClassBTest
     }
 
     [Fact]
-    public void RestartPolling_LeavesThePollWorkerStopped()
+    public void RestartPolling_StartsThePollWorker()
     {
         typeof(Display).GetMethod("RestartPolling", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(_display, null);
 
         var pollWorker = (ThreadWorker)typeof(Display).GetField("PollWorker", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_display)!;
-        Assert.False(pollWorker.IsRunning);
+        Assert.True(pollWorker.IsRunning);
     }
 }

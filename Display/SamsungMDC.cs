@@ -1,9 +1,10 @@
 ﻿using System.Text;
 using AVCoders.Core;
+using AVCoders.MediaPlayer;
 
 namespace AVCoders.Display;
 
-public class SamsungMdc : Display
+public class SamsungMdc : Display, ISetTopBox
 {
     public static readonly ushort DefaultPort = 1515;
     private readonly byte _displayId;
@@ -30,15 +31,34 @@ public class SamsungMdc : Display
     private const byte SerialNumberCommand = 0x0B;
     private const byte ErrorStatusCommand = 0x0D;
     private const byte SoftwareVersionCommand = 0x0E;
+    private const byte ModelNumberCommand = 0x10;
     private const byte PowerControlCommand = 0x11;
     private const byte VolumeControlCommand = 0x12;
     private const byte MuteControlCommand = 0x13;
     private const byte InputControlCommand = 0x14;
+    private const byte NetworkCommand = 0x1B;
+    private const byte AutoPowerCommand = 0x33;
+    private const byte RemoteControlCommand = 0x36;
+    private const byte PanelLockCommand = 0x5F;
+    private const byte DeviceNameCommand = 0x67;
+    private const byte AllKeysLockCommand = 0x77;
     private const byte PanelOnTimeCommand = 0x83;
     private const byte ModelNameCommand = 0x8A;
+    private const byte VirtualRemoteCommand = 0xB0;
+    private const byte NetworkStandbyCommand = 0xB5;
+    private const byte AutoPowerOffCommand = 0xC6;
+    private const byte NoSignalPowerOffCommand = 0xCA;
+    private const byte NetworkConfigurationSubCommand = 0x82;
+    private const byte IpModeSubCommand = 0x85;
+    private const byte AutoPowerOffSubCommand = 0x81;
+    private const byte NoSignalPowerOffSubCommand = 0xA1;
     private const byte NoData = 0x00;
     private const byte DataLength1 = 0x01;
     private const int ErrorStatusLength = 6;
+    private const int ModelNumberLength = 3;
+    private const int NetworkConfigurationLength = 16;
+    private const int AddressLength = 4;
+    private const int SettingLength = 1;
     private const int MaximumPanelOnTimeLength = 4;
     private const int PanelOnTimeUnitsPerHour = 6;
     private const byte StatusNormal = 0x00;
@@ -47,10 +67,14 @@ public class SamsungMdc : Display
     private const byte BrightnessSensorNormal = 0x02;
     private const byte FanNotFitted = 0x02;
     private const int PollsPerHealthRead = 5;
+    private const int MaxIdentityReadsPerPoll = 5;
     private const int MaxMissedReplies = 3;
     private const string NoReply = "no reply";
     private const string NotReadYet = "Not read yet: read while the display is off";
+    private const string DecidingReadNotReadYet = "Not read yet";
+    private const byte TvTunerSupported = 0x00;
     private static readonly TimeSpan CommandSpacing = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ChannelDigitSpacing = TimeSpan.FromMilliseconds(250);
 
     private readonly byte[] _pollPowerCommand;
     private readonly byte[] _pollInputCommand;
@@ -70,15 +94,98 @@ public class SamsungMdc : Display
     private const string SignalLabel = "Signal";
     private const string FanLabel = "Fan";
     private const string PanelOnTimeLabel = "Panel On Time";
+    private const string PanelTypeLabel = "Panel Type";
+    private const string ModelCodeLabel = "Model Code";
+    private const string TvTunerLabel = "TV Tuner";
+    private const string IpAddressLabel = "IP Address";
+    private const string SubnetMaskLabel = "Subnet Mask";
+    private const string GatewayLabel = "Gateway";
+    private const string DnsServerLabel = "DNS Server";
 
-    private static readonly MdcRead SerialRead = new("serial number", SerialNumberCommand, "serial-read", [SerialLabel]);
-    private static readonly MdcRead SoftwareVersionRead = new("software version", SoftwareVersionCommand, "software-version-read", [SoftwareVersionLabel]);
-    private static readonly MdcRead ModelRead = new("model name", ModelNameCommand, "model-read", [ModelLabel]);
-    private static readonly MdcRead ErrorStatusRead = new("error status", ErrorStatusCommand, "error-status-read",
+    private static readonly Dictionary<byte, string> OffOn = new() { { 0x00, "Off" }, { 0x01, "On" } };
+    private static readonly Dictionary<byte, string> PanelTypes = new()
+    {
+        { 0x01, "PDP" },
+        { 0x02, "LCD" },
+        { 0x03, "DLP" },
+        { 0x04, "LED" },
+        { 0x05, "CRT" },
+        { 0x06, "OLED" },
+    };
+    private static readonly Dictionary<byte, string> TvTuner = new() { { 0x00, "Yes" }, { 0x01, "No" } };
+
+    private static readonly MdcRead SerialRead = new("serial number", SerialNumberCommand, null, "serial-read", [SerialLabel]);
+    private static readonly MdcRead SoftwareVersionRead = new("software version", SoftwareVersionCommand, null, "software-version-read", [SoftwareVersionLabel]);
+    private static readonly MdcRead ModelRead = new("model name", ModelNameCommand, null, "model-read", [ModelLabel]);
+    private static readonly MdcRead ModelNumberRead = new("model number", ModelNumberCommand, null, "model-number-read",
+        [PanelTypeLabel, ModelCodeLabel, TvTunerLabel]);
+    private static readonly MdcRead DeviceNameRead = new("device name", DeviceNameCommand, null, "device-name-read", ["Device Name"]);
+    private static readonly MdcRead NetworkConfigurationRead = new("network configuration", NetworkCommand, NetworkConfigurationSubCommand,
+        "network-configuration-read", [IpAddressLabel, SubnetMaskLabel, GatewayLabel, DnsServerLabel]);
+    private static readonly MdcRead IpModeRead = new("IP mode", NetworkCommand, IpModeSubCommand, "ip-mode-read", ["IP Mode"],
+        new Dictionary<byte, string> { { 0x00, "Dynamic" }, { 0x01, "Static" } });
+    private static readonly MdcRead RemoteControlRead = new("remote control", RemoteControlCommand, null, "remote-control-read", ["Remote Control"],
+        new Dictionary<byte, string> { { 0x00, "Disabled" }, { 0x01, "Enabled" } });
+    private static readonly MdcRead AllKeysLockRead = new("all keys lock", AllKeysLockCommand, null, "all-keys-lock-read", ["All Keys Lock"], OffOn);
+    private static readonly MdcRead PanelLockRead = new("panel lock", PanelLockCommand, null, "panel-lock-read", ["Panel Lock"],
+        new Dictionary<byte, string> { { 0x00, "Unlocked" }, { 0x01, "Locked" } });
+    private static readonly MdcRead NetworkStandbyRead = new("network standby", NetworkStandbyCommand, null, "network-standby-read", ["Network Standby"], OffOn);
+    private static readonly MdcRead AutoPowerRead = new("auto power", AutoPowerCommand, null, "auto-power-read", ["Auto Power"], OffOn);
+    private static readonly MdcRead AutoPowerOffRead = new("auto power off", AutoPowerOffCommand, AutoPowerOffSubCommand, "auto-power-off-read",
+        ["Auto Power Off"],
+        new Dictionary<byte, string> { { 0x00, "Off" }, { 0x01, "4 hours (On)" }, { 0x02, "6 hours" }, { 0x03, "8 hours" }, { 0x04, "16 hours" } });
+    private static readonly MdcRead NoSignalPowerOffRead = new("no signal power off", NoSignalPowerOffCommand, NoSignalPowerOffSubCommand,
+        "no-signal-power-off-read", ["No Signal Power Off"],
+        new Dictionary<byte, string> { { 0x00, "Off" }, { 0x01, "15 min" }, { 0x02, "30 min" }, { 0x03, "60 min" }, { 0x04, "10 min" } });
+    private static readonly MdcRead ErrorStatusRead = new("error status", ErrorStatusCommand, null, "error-status-read",
         [LampLabel, TemperatureLabel, BrightnessSensorLabel, SignalLabel, FanLabel]);
-    private static readonly MdcRead PanelOnTimeRead = new("panel on time", PanelOnTimeCommand, "panel-on-time-read", [PanelOnTimeLabel]);
-    private static readonly MdcRead[] IdentityReads = [SerialRead, SoftwareVersionRead, ModelRead];
-    private static readonly MdcRead[] OffReads = [SerialRead, SoftwareVersionRead, ModelRead, ErrorStatusRead, PanelOnTimeRead];
+    private static readonly MdcRead PanelOnTimeRead = new("panel on time", PanelOnTimeCommand, null, "panel-on-time-read", [PanelOnTimeLabel]);
+    private static readonly MdcRead[] IdentityReads =
+    [
+        SerialRead, SoftwareVersionRead, ModelRead, ModelNumberRead, DeviceNameRead, NetworkConfigurationRead, IpModeRead, RemoteControlRead,
+        AllKeysLockRead, PanelLockRead, NetworkStandbyRead, AutoPowerRead, AutoPowerOffRead, NoSignalPowerOffRead
+    ];
+    private static readonly MdcRead[] OffReads = [..IdentityReads, ErrorStatusRead, PanelOnTimeRead];
+    private static readonly RemoteButton[] ChannelButtons = [RemoteButton.ChannelUp, RemoteButton.ChannelDown];
+
+    private static readonly Dictionary<RemoteButton, byte> RemoteButtonMap = new()
+    {
+        { RemoteButton.Button1, 0x04 },
+        { RemoteButton.Button2, 0x05 },
+        { RemoteButton.Button3, 0x06 },
+        { RemoteButton.Button4, 0x08 },
+        { RemoteButton.Button5, 0x09 },
+        { RemoteButton.Button6, 0x0A },
+        { RemoteButton.Button7, 0x0C },
+        { RemoteButton.Button8, 0x0D },
+        { RemoteButton.Button9, 0x0E },
+        { RemoteButton.Button0, 0x11 },
+        { RemoteButton.Enter, 0x68 },
+        { RemoteButton.Up, 0x60 },
+        { RemoteButton.Down, 0x61 },
+        { RemoteButton.Left, 0x65 },
+        { RemoteButton.Right, 0x62 },
+        { RemoteButton.Back, 0x58 },
+        { RemoteButton.VolumeUp, 0x07 },
+        { RemoteButton.VolumeDown, 0x0B },
+        { RemoteButton.Mute, 0x0F },
+        { RemoteButton.Power, 0x02 },
+        { RemoteButton.PowerOff, 0x98 },
+        { RemoteButton.ChannelUp, 0x12 },
+        { RemoteButton.ChannelDown, 0x10 },
+        { RemoteButton.Play, 0x47 },
+        { RemoteButton.Pause, 0x4A },
+        { RemoteButton.Stop, 0x46 },
+        { RemoteButton.Rewind, 0x45 },
+        { RemoteButton.FastForward, 0x48 },
+        { RemoteButton.Red, 0x6C },
+        { RemoteButton.Green, 0x14 },
+        { RemoteButton.Yellow, 0x15 },
+        { RemoteButton.Blue, 0x16 },
+        { RemoteButton.Menu, 0x1A },
+        { RemoteButton.Display, 0x1F },
+        { RemoteButton.Home, 0x79 },
+    };
 
     private readonly object _readsLock = new();
     private readonly object _sendLock = new();
@@ -89,6 +196,7 @@ public class SamsungMdc : Display
     private bool _volumePollPending;
     private bool _errorStatusUnsupported;
     private bool _panelOnTimeUnsupported;
+    private volatile bool _tvTuner;
     private int _polls;
 
 
@@ -125,8 +233,11 @@ public class SamsungMdc : Display
         _pollMuteCommand = [0xAA, MuteControlCommand, _displayId, 0x00,  GenerateChecksum(pollMuteCommandWithoutChecksum)
         ];
 
-        foreach (var label in OffReads.SelectMany(read => read.Labels))
-            SetDetail(label, NotReadYet);
+        foreach (var read in OffReads)
+        {
+            foreach (var label in read.Labels)
+                SetDetail(label, read == ModelNumberRead ? DecidingReadNotReadYet : NotReadYet);
+        }
     }
 
     protected override async Task DoPoll(CancellationToken token)
@@ -158,6 +269,17 @@ public class SamsungMdc : Display
         SendPoll(VolumeControlCommand, _pollVolumeCommand);
         await Task.Delay(CommandSpacing, TimeProvider, token);
         SendPoll(MuteControlCommand, _pollMuteCommand);
+        await ReadModelNumberWhileOn(token);
+    }
+
+    private async Task ReadModelNumberWhileOn(CancellationToken token)
+    {
+        lock (_readsLock)
+        {
+            if (!_owedIdentity.Contains(ModelNumberRead))
+                return;
+        }
+        await Read(ModelNumberRead, token);
     }
 
     private async Task ReadWhileOff(CancellationToken token)
@@ -171,7 +293,7 @@ public class SamsungMdc : Display
     {
         List<MdcRead> owed;
         lock (_readsLock)
-            owed = IdentityReads.Where(_owedIdentity.Contains).ToList();
+            owed = IdentityReads.Where(_owedIdentity.Contains).Take(MaxIdentityReadsPerPoll).ToList();
         foreach (var read in owed)
             await Read(read, token);
     }
@@ -188,8 +310,8 @@ public class SamsungMdc : Display
     {
         await Task.Delay(CommandSpacing, TimeProvider, token);
         if (_sent.Add(read) is { } dropped)
-            LogWarning("Dropped {Command}: more than {Max} commands awaiting a reply", $"0x{dropped.Command.Command:X2}", SentCommandTracker<MdcRead>.MaxCommands);
-        SendQuery(read.Command);
+            LogWarning("Dropped {Command}: more than {Max} commands awaiting a reply", QueryText(dropped.Command), SentCommandTracker<MdcRead>.MaxCommands);
+        SendQuery(read);
         await Task.Delay(CommandSpacing, TimeProvider, token);
         CountMissedReplies();
     }
@@ -216,12 +338,12 @@ public class SamsungMdc : Display
         }
         if (missed < MaxMissedReplies)
         {
-            LogInformation("The {Read} query 0x{Command:X2} got {Result}, asking again on a later poll ({Missed} of {MaxMissedReplies})",
-                read.Name, read.Command, result, missed, MaxMissedReplies);
+            LogInformation("The {Read} query {Command} got {Result}, asking again on a later poll ({Missed} of {MaxMissedReplies})",
+                read.Name, QueryText(read), result, missed, MaxMissedReplies);
             return;
         }
         RaiseOngoingIssue(read.IssueKey,
-            $"The display did not give a real reply to the {read.Name} query 0x{read.Command:X2} {MaxMissedReplies} times in a row, the last was {result}",
+            $"The display did not give a real reply to the {read.Name} query {QueryText(read)} {MaxMissedReplies} times in a row, the last was {result}",
             IssueSeverity.Minor);
     }
 
@@ -234,11 +356,16 @@ public class SamsungMdc : Display
         }
     }
 
-    private void SendQuery(byte command)
+    private void SendQuery(MdcRead read)
     {
-        byte[] query = [Header, command, _displayId, NoData];
+        byte[] query = read.Sub is { } sub ? [Header, read.Command, _displayId, DataLength1, sub] : [Header, read.Command, _displayId, NoData];
         SendByteArray([..query, GenerateChecksum(query)]);
     }
+
+    private static string QueryText(MdcRead read) => read.Sub is { } sub ? $"0x{read.Command:X2} 0x{sub:X2}" : $"0x{read.Command:X2}";
+
+    private static bool Answers(MdcRead read, byte[] response) =>
+        read.Command == response[CommandIndex] && (read.Sub == null || read.Sub == response[DataIndex]);
 
     private void SendPoll(byte command, byte[] poll) => SendTracked(new MdcCommand(command, null), poll);
 
@@ -412,6 +539,16 @@ public class SamsungMdc : Display
                 case ModelNameCommand:
                 case ErrorStatusCommand:
                 case PanelOnTimeCommand:
+                case ModelNumberCommand:
+                case DeviceNameCommand:
+                case NetworkCommand:
+                case RemoteControlCommand:
+                case AllKeysLockCommand:
+                case PanelLockCommand:
+                case NetworkStandbyCommand:
+                case AutoPowerCommand:
+                case AutoPowerOffCommand:
+                case NoSignalPowerOffCommand:
                     ProcessReadReply(response);
                     break;
             }
@@ -433,8 +570,7 @@ public class SamsungMdc : Display
 
     private void ProcessReadReply(byte[] response)
     {
-        byte command = response[CommandIndex];
-        var sent = _sent.TakeReply(read => read.Command == command);
+        var sent = _sent.TakeReply(read => Answers(read, response));
         if (sent == null)
         {
             LogDebug("Ignored a reply that no read of ours is waiting for: {Response}", Convert.ToHexString(response));
@@ -443,11 +579,12 @@ public class SamsungMdc : Display
 
         using (Trigger.Resume(sent.TriggerId))
         {
-            switch (command)
+            switch (response[CommandIndex])
             {
                 case SerialNumberCommand:
                 case SoftwareVersionCommand:
                 case ModelNameCommand:
+                case DeviceNameCommand:
                     ShowText(sent.Command, response);
                     break;
                 case ErrorStatusCommand:
@@ -455,6 +592,15 @@ public class SamsungMdc : Display
                     break;
                 case PanelOnTimeCommand:
                     ShowPanelOnTime(response);
+                    break;
+                case ModelNumberCommand:
+                    ShowModelNumber(response);
+                    break;
+                case NetworkCommand when sent.Command == NetworkConfigurationRead:
+                    ShowNetworkConfiguration(response);
+                    break;
+                default:
+                    ShowSetting(sent.Command, response);
                     break;
             }
         }
@@ -469,6 +615,16 @@ public class SamsungMdc : Display
             case ModelNameCommand:
             case ErrorStatusCommand:
             case PanelOnTimeCommand:
+            case ModelNumberCommand:
+            case DeviceNameCommand:
+            case NetworkCommand:
+            case RemoteControlCommand:
+            case AllKeysLockCommand:
+            case PanelLockCommand:
+            case NetworkStandbyCommand:
+            case AutoPowerCommand:
+            case AutoPowerOffCommand:
+            case NoSignalPowerOffCommand:
                 ProcessReadNak(response);
                 break;
             default:
@@ -508,8 +664,7 @@ public class SamsungMdc : Display
     private void ProcessReadNak(byte[] response)
     {
         CommunicationState = CommunicationState.Okay;
-        byte command = response[CommandIndex];
-        var sent = _sent.TakeReply(read => read.Command == command);
+        var sent = _sent.TakeReply(read => Answers(read, response));
         if (sent == null)
         {
             LogDebug("Ignored a NAK that no read of ours is waiting for: {Response}", Convert.ToHexString(response));
@@ -518,7 +673,7 @@ public class SamsungMdc : Display
 
         using (Trigger.Resume(sent.TriggerId))
         {
-            switch (command)
+            switch (response[CommandIndex])
             {
                 case ErrorStatusCommand:
                     _errorStatusUnsupported = true;
@@ -535,7 +690,7 @@ public class SamsungMdc : Display
     {
         ReadAnswered(read);
         string raw = Convert.ToHexString(response);
-        LogInformation("The display does not support the {Read} query 0x{Command:X2}: {Response}", read.Name, read.Command, raw);
+        LogInformation("The display does not support the {Read} query {Command}: {Response}", read.Name, QueryText(read), raw);
         foreach (var label in read.Labels)
             SetDetail(label, $"Not supported: {raw}", DetailTone.Normal);
         ResolveIssue(read.IssueKey);
@@ -631,6 +786,50 @@ public class SamsungMdc : Display
         ResolveIssue(PanelOnTimeRead.IssueKey);
     }
 
+    private void ShowModelNumber(byte[] response)
+    {
+        byte[] data = response[DataIndex..^1];
+        if (data.Length != ModelNumberLength)
+        {
+            CountMiss(ModelNumberRead, Convert.ToHexString(response));
+            return;
+        }
+        ReadAnswered(ModelNumberRead);
+        _tvTuner = data[2] == TvTunerSupported;
+        SetDetail(PanelTypeLabel, PanelTypes.GetValueOrDefault(data[0], Raw(data[0])));
+        SetDetail(ModelCodeLabel, Raw(data[1]));
+        SetDetail(TvTunerLabel, TvTuner.GetValueOrDefault(data[2], Raw(data[2])));
+        ResolveIssue(ModelNumberRead.IssueKey);
+    }
+
+    private void ShowNetworkConfiguration(byte[] response)
+    {
+        byte[] addresses = response[(DataIndex + 1)..^1];
+        if (addresses.Length != NetworkConfigurationLength)
+        {
+            CountMiss(NetworkConfigurationRead, Convert.ToHexString(response));
+            return;
+        }
+        ReadAnswered(NetworkConfigurationRead);
+        var labels = NetworkConfigurationRead.Labels;
+        for (int i = 0; i < labels.Length; i++)
+            SetDetail(labels[i], string.Join('.', addresses.Skip(i * AddressLength).Take(AddressLength)));
+        ResolveIssue(NetworkConfigurationRead.IssueKey);
+    }
+
+    private void ShowSetting(MdcRead read, byte[] response)
+    {
+        byte[] setting = response[(read.Sub == null ? DataIndex : DataIndex + 1)..^1];
+        if (setting.Length != SettingLength)
+        {
+            CountMiss(read, Convert.ToHexString(response));
+            return;
+        }
+        ReadAnswered(read);
+        SetDetail(read.Labels[0], read.Values!.GetValueOrDefault(setting[0], Raw(setting[0])));
+        ResolveIssue(read.IssueKey);
+    }
+
     private static string Raw(byte value) => $"0x{value:X2}";
 
     private bool IsFromThisDisplay(byte[] response) =>
@@ -663,10 +862,72 @@ public class SamsungMdc : Display
         }
         _errorStatusUnsupported = false;
         _panelOnTimeUnsupported = false;
+        _tvTuner = false;
+        SetDetail(TvTunerLabel, DecidingReadNotReadYet);
         _polls = 0;
     }
 
-    private sealed record MdcRead(string Name, byte Command, string IssueKey, string[] Labels);
+    public void ChannelUp() => SendIRCode(RemoteButton.ChannelUp);
+
+    public void ChannelDown() => SendIRCode(RemoteButton.ChannelDown);
+
+    public IReadOnlyCollection<RemoteButton> SupportedButtons => _tvTuner ? RemoteButtonMap.Keys : RemoteButtonMap.Keys.Except(ChannelButtons).ToList();
+
+    public void SendIRCode(RemoteButton button)
+    {
+        if (!_tvTuner && ChannelButtons.Contains(button))
+        {
+            RefuseWithoutTuner(button.ToString());
+            return;
+        }
+        if (!RemoteButtonMap.TryGetValue(button, out var key))
+        {
+            using (PushProperties("SendIRCode"))
+                LogWarning("Unsupported button - {UnsupportedRemoteButton}", button.ToString());
+            AddEvent(EventType.Error, $"Unsupported button - {button.ToString()}");
+            return;
+        }
+
+        byte[] command = [Header, VirtualRemoteCommand, _displayId, DataLength1, key];
+        SendTracked(new MdcCommand(VirtualRemoteCommand, new ControlCommand(RemoteButtonAction, button.ToString())), [..command, GenerateChecksum(command)]);
+
+        if (button is RemoteButton.Power or RemoteButton.PowerOff)
+            DesiredPowerState = PowerState.Unknown;
+    }
+
+    public void SetChannel(int channel)
+    {
+        if (!_tvTuner)
+        {
+            RefuseWithoutTuner(nameof(SetChannel));
+            return;
+        }
+        if (channel < 0)
+        {
+            using (PushProperties("SetChannel"))
+                LogWarning("Channel {Channel} is negative", channel);
+            AddEvent(EventType.Error, $"Channel {channel} is negative");
+            return;
+        }
+        _ = Numberpad.Press(channel, SendIRCode, ChannelDigitSpacing, TimeProvider);
+    }
+
+    private void RefuseWithoutTuner(string function)
+    {
+        string tuner = Details.First(detail => detail.Label == TvTunerLabel).Value;
+        using (PushProperties(function))
+            LogWarning("{Function} needs a TV tuner, the display's TV Tuner read is {TvTuner}", function, tuner);
+        AddEvent(EventType.Error, $"{function} needs a TV tuner, the display's TV Tuner read is {tuner}");
+    }
+
+    public void ToggleSubtitles()
+    {
+        using (PushProperties("ToggleSubtitles"))
+            LogWarning("ToggleSubtitles is not supported");
+        AddEvent(EventType.Error, "ToggleSubtitles is not supported");
+    }
+
+    private sealed record MdcRead(string Name, byte Command, byte? Sub, string IssueKey, string[] Labels, IReadOnlyDictionary<byte, string>? Values = null);
 
     private sealed record MdcCommand(byte Command, ControlCommand? Control);
 }

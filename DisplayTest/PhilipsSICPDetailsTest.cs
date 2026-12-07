@@ -12,6 +12,7 @@ public abstract class PhilipsPollBench
 {
     protected static readonly TimeSpan PollStep = TimeSpan.FromSeconds(23);
     protected const string NotReadYet = "Not read yet: read while the display is off";
+    protected const string DecidingReadNotReadYet = "Not read yet";
     protected const string PowerQuery = "19";
     protected const string InputQuery = "AD";
     protected const string VolumeQuery = "45";
@@ -21,8 +22,36 @@ public abstract class PhilipsPollBench
     protected const string BuildDateQuery = "A102";
     protected const string SerialQuery = "15";
     protected const string TemperatureQuery = "2F";
+    protected const string SicpVersionQuery = "A200";
+    protected const string ChannelQuery = "C1";
+    protected const string PlatformQuery = "A201";
+    protected const string PlatformVersionQuery = "A202";
+    protected const string IpAddressQuery = "8201";
+    protected const string MacAddressQuery = "8206";
+    protected const string ColdStartQuery = "A4";
+    protected const string PowerManagementQuery = "D1";
+    protected const string WakeOnLanQuery = "9C";
+    protected const string RemoteLockQuery = "1D";
+    protected const string KeypadLockQuery = "1B";
+    protected const string OperatingHoursQuery = "0F02";
     protected const string PowerOffCommand = "1801";
-    protected static readonly string[] ReadLabels = ["Model", "Firmware", "Build Date", "Serial Number", "Temperature"];
+    protected static readonly string[] ReadLabels =
+    [
+        "Model", "Firmware", "Build Date", "Serial Number", "SICP Version", "Tuner", "Platform", "Platform Version", "IP Address", "MAC Address",
+        "Power At Cold Start", "Advanced Power Management", "Wake on LAN", "Remote Control Lock", "Keypad Lock", "Temperature", "Operating Hours"
+    ];
+    protected static readonly string[] DecidingLabels = ["SICP Version", "Tuner"];
+    protected static readonly string[] IdentityQueries =
+    [
+        ModelQuery, FirmwareQuery, BuildDateQuery, SerialQuery, SicpVersionQuery, ChannelQuery, PlatformQuery, PlatformVersionQuery, IpAddressQuery,
+        MacAddressQuery, ColdStartQuery, PowerManagementQuery, WakeOnLanQuery, RemoteLockQuery, KeypadLockQuery
+    ];
+    protected static readonly byte[] ManualChannelNumberReport = [0x07, 0x01, 0x00, 0xC1, 0x08, 0x06, 0xC9];
+    protected static readonly byte[] ManualStaticIpAddressReport =
+        [0x14, 0x01, 0x01, 0x82, 0x01, 0x01, 0x01, 0x31, 0x39, 0x32, 0x31, 0x36, 0x38, 0x30, 0x30, 0x31, 0x30, 0x31, 0x30, 0x92];
+    protected static readonly byte[] ManualMacAddressReport =
+        [0x14, 0x01, 0x01, 0x82, 0x01, 0x01, 0x06, 0x30, 0x38, 0x35, 0x42, 0x44, 0x36, 0x30, 0x38, 0x36, 0x31, 0x42, 0x39, 0xE9];
+    protected static readonly byte[] ManualOperatingHoursReport = [0x07, 0x01, 0x01, 0x0F, 0x4D, 0x00, 0x45];
     protected static readonly byte[] ManualPowerOnReport = [0x06, 0x01, 0x01, 0x19, 0x02, 0x1D];
     private static readonly byte[] PowerOffReport = [0x06, 0x01, 0x01, 0x19, 0x01, 0x1E];
     protected static readonly byte[] ManualAck = [0x06, 0x01, 0x01, 0x00, 0x06, 0x00];
@@ -91,7 +120,7 @@ public abstract class PhilipsPollBench
         return _replies.GetValueOrDefault(data, []);
     }
 
-    private static byte[] Report(params byte[] data)
+    protected static byte[] Report(params byte[] data)
     {
         byte[] frame = [(byte)(data.Length + 4), 0x01, 0x01, ..data, 0x00];
         frame[^1] = frame[..^1].Aggregate((byte)0, (check, next) => (byte)(check ^ next));
@@ -129,9 +158,23 @@ public abstract class PhilipsPollBench
         Answer(BuildDateQuery, Text(0xA1, "2024/05/01"));
         Answer(SerialQuery, ManualSerialReport);
         Answer(TemperatureQuery, ManualTemperatureReport);
+        Answer(SicpVersionQuery, Text(0xA2, "2.10"));
+        Answer(ChannelQuery, ManualChannelNumberReport);
+        Answer(PlatformQuery, Text(0xA2, "Himalaya"));
+        Answer(PlatformVersionQuery, Text(0xA2, "1.3"));
+        Answer(IpAddressQuery, ManualStaticIpAddressReport);
+        Answer(MacAddressQuery, ManualMacAddressReport);
+        Answer(ColdStartQuery, [0x06, 0x01, 0x01, 0xA4, 0x02, 0xA0]);
+        Answer(PowerManagementQuery, [0x06, 0x01, 0x01, 0xD1, 0x00, 0xD7]);
+        Answer(WakeOnLanQuery, [0x06, 0x01, 0x01, 0x9C, 0x01, 0x9B]);
+        Answer(RemoteLockQuery, [0x06, 0x01, 0x00, 0x1D, 0x01, 0x1B]);
+        Answer(KeypadLockQuery, [0x06, 0x01, 0x01, 0x1B, 0x02, 0x1F]);
+        Answer(OperatingHoursQuery, ManualOperatingHoursReport);
     }
 
     protected string Detail(string label) => _display.Details.Single(d => d.Label == label).Value;
+
+    protected static string UnreadValue(string label) => DecidingLabels.Contains(label) ? DecidingReadNotReadYet : NotReadYet;
 }
 
 public class PhilipsSICPDetailsTest() : PhilipsPollBench(captureLogs: false)
@@ -139,7 +182,7 @@ public class PhilipsSICPDetailsTest() : PhilipsPollBench(captureLogs: false)
     [Fact]
     public void Constructor_ShowsEveryReadAsNotReadYet()
     {
-        Assert.Equal(ReadLabels.Select(label => new DeviceDetail(label, NotReadYet)), _display.Details);
+        Assert.Equal(ReadLabels.Select(label => new DeviceDetail(label, UnreadValue(label))), _display.Details);
     }
 
     [Fact]
@@ -149,18 +192,56 @@ public class PhilipsSICPDetailsTest() : PhilipsPollBench(captureLogs: false)
 
         await UntilPowerPolled(2);
 
-        Assert.Equal([PowerQuery, ModelQuery, FirmwareQuery, BuildDateQuery, SerialQuery, TemperatureQuery, PowerQuery], Sent().Take(7));
+        Assert.Equal([PowerQuery, ..IdentityQueries[..5], TemperatureQuery, OperatingHoursQuery, PowerQuery], Sent().Take(9));
     }
 
     [Fact]
-    public async Task Poll_WhileOn_SendsOnlyTheExistingPolls()
+    public async Task Poll_WhileOff_SendsAtMostFiveIdentityReadsAPoll_UntilAllAreRead()
+    {
+        AnswerEveryRead();
+
+        await UntilPowerPolled(5);
+
+        Assert.Equal(
+        [
+            PowerQuery, ..IdentityQueries[..5], TemperatureQuery, OperatingHoursQuery,
+            PowerQuery, ..IdentityQueries[5..10],
+            PowerQuery, ..IdentityQueries[10..],
+            PowerQuery, PowerQuery
+        ], Sent());
+    }
+
+    [Fact]
+    public async Task Poll_WhileOn_SendsTheExistingPolls_ThenTheSicpVersionAndChannelNumberOnce()
     {
         _powerReply = ManualPowerOnReport;
+        AnswerEveryRead();
 
         await UntilPowerPolled(3);
 
-        Assert.Equal([PowerQuery, InputQuery, VolumeQuery, MuteQuery, PowerQuery, InputQuery, VolumeQuery, MuteQuery, PowerQuery], Sent().Take(9));
-        Assert.Equal(ReadLabels.Select(label => new DeviceDetail(label, NotReadYet)), _display.Details);
+        Assert.Equal(
+            [PowerQuery, InputQuery, VolumeQuery, MuteQuery, SicpVersionQuery, ChannelQuery, PowerQuery, InputQuery, VolumeQuery, MuteQuery, PowerQuery],
+            Sent().Take(11));
+        Assert.Equal(ReadLabels.Select(label => new DeviceDetail(label, label switch
+        {
+            "SICP Version" => "2.10",
+            "Tuner" => "Yes",
+            _ => NotReadYet
+        })), _display.Details);
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_AfterTheSicpVersionWasReadWhileOn_DoesNotAskForItAgain()
+    {
+        _powerReply = ManualPowerOnReport;
+        AnswerEveryRead();
+        await UntilSent(SicpVersionQuery);
+        _powerReply = [0x06, 0x01, 0x01, 0x19, 0x01, 0x1E];
+
+        await Wait.UntilAsync(_time, PollStep, () => TimesSent(KeypadLockQuery) == 1, "The identity reads were not sent while off");
+
+        Assert.Equal(1, TimesSent(SicpVersionQuery));
+        Assert.Equal(1, TimesSent(ChannelQuery));
     }
 
     [Fact]
@@ -178,7 +259,7 @@ public class PhilipsSICPDetailsTest() : PhilipsPollBench(captureLogs: false)
     {
         AnswerEveryRead();
 
-        await UntilPowerPolled(2);
+        await UntilPowerPolled(4);
 
         Assert.Equal(
         [
@@ -186,9 +267,90 @@ public class PhilipsSICPDetailsTest() : PhilipsPollBench(captureLogs: false)
             new DeviceDetail("Firmware", "FB01.02"),
             new DeviceDetail("Build Date", "2024/05/01"),
             new DeviceDetail("Serial Number", "HA1A0917123456"),
+            new DeviceDetail("SICP Version", "2.10"),
+            new DeviceDetail("Tuner", "Yes"),
+            new DeviceDetail("Platform", "Himalaya"),
+            new DeviceDetail("Platform Version", "1.3"),
+            new DeviceDetail("IP Address", "192.168.1.10 (static)"),
+            new DeviceDetail("MAC Address", "08:5B:D6:08:61:B9"),
+            new DeviceDetail("Power At Cold Start", "Last Status"),
+            new DeviceDetail("Advanced Power Management", "Off"),
+            new DeviceDetail("Wake on LAN", "On"),
+            new DeviceDetail("Remote Control Lock", "Unlock all"),
+            new DeviceDetail("Keypad Lock", "Lock all"),
             new DeviceDetail("Temperature", "28 °C, 31 °C"),
+            new DeviceDetail("Operating Hours", "19712 h"),
         ], _display.Details);
         Assert.Empty(_display.GetIssues());
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_ReadsTheOperatingHoursOnTheHealthCadence()
+    {
+        AnswerEveryRead();
+
+        await UntilPowerPolled(7);
+
+        Assert.Equal(2, TimesSent(OperatingHoursQuery));
+        Assert.Equal(2, TimesSent(TemperatureQuery));
+        Assert.Equal(1, TimesSent(WakeOnLanQuery));
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenNotAvailableForTheIpParameters_ShowsThemNotSupported_AndStopsAsking()
+    {
+        AnswerEveryRead();
+        Answer(IpAddressQuery, ManualNotAvailable);
+        Answer(MacAddressQuery, ManualNotAvailable);
+
+        await UntilPowerPolled(3);
+
+        Assert.Equal($"Not supported: {Convert.ToHexString(ManualNotAvailable)}", Detail("IP Address"));
+        Assert.Equal($"Not supported: {Convert.ToHexString(ManualNotAvailable)}", Detail("MAC Address"));
+        Assert.Equal(1, TimesSent(IpAddressQuery));
+        Assert.Equal(1, TimesSent(MacAddressQuery));
+        Assert.Empty(_display.GetIssues());
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenAMacAddressReportForTheIpAddressRead_CountsItAsAMiss()
+    {
+        AnswerEveryRead();
+        Answer(IpAddressQuery, ManualMacAddressReport);
+
+        await UntilPowerPolled(4);
+
+        Assert.Equal(NotReadYet, Detail("IP Address"));
+        Assert.Equal("08:5B:D6:08:61:B9", Detail("MAC Address"));
+        Assert.Equal(2, TimesSent(IpAddressQuery));
+        Assert.Equal(1, TimesSent(MacAddressQuery));
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenUnknownSettingValues_ShowsThemRaw()
+    {
+        AnswerEveryRead();
+        Answer(ColdStartQuery, Report(0xA4, 0x07));
+        Answer(KeypadLockQuery, Report(0x1B, 0x05));
+
+        await UntilPowerPolled(4);
+
+        Assert.Equal("0x07", Detail("Power At Cold Start"));
+        Assert.Equal("0x05", Detail("Keypad Lock"));
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenNoSicpVersionReply_SendsNoOtherPlatformInformationRead()
+    {
+        AnswerEveryRead();
+        _replies.TryRemove(SicpVersionQuery, out _);
+
+        await UntilPowerPolled(3);
+
+        Assert.Equal(2, TimesSent(SicpVersionQuery));
+        Assert.Equal(0, TimesSent(PlatformQuery));
+        Assert.Equal(0, TimesSent(PlatformVersionQuery));
+        Assert.Equal(1, TimesSent(IpAddressQuery));
     }
 
     [Fact]
@@ -286,7 +448,7 @@ public class PhilipsSICPDetailsTest() : PhilipsPollBench(captureLogs: false)
         ReplyLate(ModelQuery, ModelReport);
 
         await UntilPowerPolled(2);
-        Assert.Equal([PowerQuery, ModelQuery, SerialQuery, TemperatureQuery, PowerQuery], Sent().Take(5));
+        Assert.Equal([PowerQuery, ModelQuery, SerialQuery, SicpVersionQuery, TemperatureQuery, OperatingHoursQuery, PowerQuery], Sent().Take(7));
         Assert.Equal(NotReadYet, Detail("Firmware"));
         Assert.Equal(NotReadYet, Detail("Model"));
 

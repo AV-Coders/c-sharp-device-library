@@ -7,6 +7,7 @@ namespace AVCoders.CommunicationClients;
 
 public class AvCodersRestClient : RestComms
 {
+    private static readonly IReadOnlyDictionary<string, string> NoHeaders = new Dictionary<string, string>();
     private readonly Dictionary<string, string> _headers;
     private readonly object _headersLock = new();
     private readonly Uri _uri;
@@ -99,7 +100,10 @@ public class AvCodersRestClient : RestComms
 
     public override async Task Post(string payload, string contentType) => await Post(null, payload, contentType);
 
-    public override async Task Post(Uri? endpoint, string payload, string contentType)
+    public override async Task Post(Uri? endpoint, string payload, string contentType) =>
+        await Post(endpoint, payload, contentType, NoHeaders);
+
+    public override async Task Post(Uri? endpoint, string payload, string contentType, IReadOnlyDictionary<string, string> headers)
     {
         using (PushProperties("Post"))
         {
@@ -107,6 +111,8 @@ public class AvCodersRestClient : RestComms
             {
                 Uri uri = endpoint == null ? _uri : new Uri(_uri, endpoint);
                 using var request = CreateRequest(HttpMethod.Post, uri);
+                foreach (var (key, value) in headers)
+                    request.Headers.TryAddWithoutValidation(key, value);
                 request.Content = new StringContent(payload, Encoding.Default, contentType);
                 if (LogPayloads)
                     LogVerbose("POST {Uri} - {Payload}", uri, payload);

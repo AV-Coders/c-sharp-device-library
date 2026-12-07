@@ -166,6 +166,26 @@ public class AvCodersRestClientTest : IDisposable
     }
 
     [Fact]
+    public async Task PostWithHeaders_SendsThemOnThatRequestOnly_AlongsideTheDefaultHeaders()
+    {
+        var client = CreateClient();
+        client.AddDefaultHeader("X-Test-Token", "secret-1");
+
+        var serve = ServeOneAsync();
+        await client.Post(null, "<xml/>", "text/xml",
+            new Dictionary<string, string> { { "SOAPACTION", "\"urn:schemas-sony-com:service:IRCC:1#X_SendIRCC\"" } });
+        var withHeader = await serve;
+        Assert.Equal("\"urn:schemas-sony-com:service:IRCC:1#X_SendIRCC\"", withHeader.Headers.Get("SOAPACTION"));
+        Assert.Equal("secret-1", withHeader.Headers.Get("X-Test-Token"));
+        Assert.Equal("<xml/>", withHeader.Body);
+
+        serve = ServeOneAsync();
+        await client.Post(null, "{}", "application/json");
+        var withoutHeader = await serve;
+        Assert.Null(withoutHeader.Headers.Get("SOAPACTION"));
+    }
+
+    [Fact]
     public async Task Get_UnderAnActivity_SendsNoTraceContextHeaders()
     {
         var serve = ServeOneAsync();

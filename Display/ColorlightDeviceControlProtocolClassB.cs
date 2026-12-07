@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using AVCoders.Core;
 
@@ -8,14 +9,62 @@ public class ColorlightDeviceControlProtocolClassB : Display
     public const ushort TcpPort = 9999;
     public const ushort UdpPort = 9099;
     private const int PresetCount = 16;
+    private const int SenderReportLength = 256;
+    private const int SenderReportHeaderLength = 13;
+    private const byte SenderReportCommand = 0xF1;
+    private const byte SenderParametersType = 0x65;
+    private const int SenderReportTypeIndex = 12;
+    private const int ModelIndex = 24;
+    private const int MinorVersionIndex = 25;
+    private const int MajorVersionIndex = 26;
+    private const int NetworkStatusIndex = 50;
+    private const int IpAddressIndex = 51;
+    private const int IpAddressLength = 4;
+    private const int FlagsIndex = 66;
+    private const int BlackoutBit = 0x04;
+    private const int FreezeBit = 0x08;
+    private const int NetworkConnectedBit = 0x01;
+    private const int SignalConnectedBit = 0x01;
+    private const int TemperatureIndex = 82;
+    private const int BrightnessIndex = 94;
+    private const int SignalStatusIndex = 188;
+    private const int WidthIndex = 195;
+    private const int HeightIndex = 197;
+    private const int FrameRateIndex = 203;
+    private const double HundredthsPerUnit = 100.0;
+    private const int MaxMissedReports = 3;
+    private const string SenderParametersIssueKey = "sender-parameters-read";
     private readonly byte[] _heartbeatResponse = [0x99, 0x99, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00];
     private readonly byte[] _heartbeatRequest = [0x99, 0x99, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00];
+    private static readonly byte[] SenderReportMarker = [0xAB, 0xAB, 0xAB, 0xAB, SenderParametersType];
+    private const int SenderReportMarkerIndex = 8;
+    private static readonly byte[] SenderParametersRequest =
+    [
+        0x01, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x65, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    ];
+
+    private static readonly Dictionary<byte, string> SenderModels = new()
+    {
+        { 1, "V20" }, { 2, "Z8" }, { 3, "X100-4U" }, { 4, "X100-7U" }, { 5, "X40m" }, { 6, "D9" }, { 7, "D16" }, { 9, "Z5" }, { 10, "Z4 PRO" },
+        { 11, "X20m" }, { 13, "V3 Pro" }, { 14, "V3" }, { 15, "V2 Pro" }, { 16, "V2" }, { 19, "Z3" }, { 20, "V4" }, { 21, "V7" }, { 23, "VX10" },
+        { 24, "X100 Pro-4U" }, { 25, "X100 Pro-7U" }, { 26, "X100 Pro-11U" }, { 28, "S20 Pro" }, { 29, "X12m" }, { 30, "X8m" }, { 31, "X26m" },
+        { 32, "VX6" }, { 33, "VX4" }, { 36, "X100 Pro-2U" },
+    };
+
     private readonly List<byte> _gather = [];
     private uint _brightness;
+    private bool _reportAwaited;
+    private int _missedReports;
 
 
-    public ColorlightDeviceControlProtocolClassB(IpComms comms, string name) 
-        : base([], name, Input.Unknown, comms, CommandStringFormat.Hex, 1)
+    public ColorlightDeviceControlProtocolClassB(IpComms comms, string name)
+        : this(comms, name, null)
+    {
+    }
+
+    internal ColorlightDeviceControlProtocolClassB(IpComms comms, string name, TimeProvider? timeProvider)
+        : base([], name, Input.Unknown, comms, CommandStringFormat.Hex, DefaultPollSeconds, timeProvider)
     {
         CommunicationClient.ResponseByteHandlers += HandleResponse;
     }
@@ -26,21 +75,72 @@ public class ColorlightDeviceControlProtocolClassB : Display
         {
             _gather.AddRange(response);
             int start;
-            while ((start = CollectionsMarshal.AsSpan(_gather).IndexOf(_heartbeatRequest)) >= 0)
+            while ((start = NextFrame()) >= 0)
             {
                 if (start > 0)
                     LogDebug("Unhandled reply {Reply}", Convert.ToHexString(_gather.GetRange(0, start).ToArray()));
-                _gather.RemoveRange(0, start + _heartbeatRequest.Length);
+                _gather.RemoveRange(0, start);
+                if (_gather[0] == SenderReportCommand)
+                {
+                    var report = _gather.GetRange(0, SenderReportLength).ToArray();
+                    _gather.RemoveRange(0, SenderReportLength);
+                    ShowSenderReport(report);
+                    continue;
+                }
+                _gather.RemoveRange(0, _heartbeatRequest.Length);
                 CommunicationState = CommunicationState.Okay;
                 CommunicationClient.Send(_heartbeatResponse);
             }
 
-            int unmatched = _gather.Count - (_heartbeatRequest.Length - 1);
+            int reportStart = SenderReportStart();
+            int unmatched = reportStart >= 0 ? reportStart : _gather.Count - (SenderReportHeaderLength - 1);
             if (unmatched <= 0)
                 return;
             LogDebug("Unhandled reply {Reply}", Convert.ToHexString(_gather.GetRange(0, unmatched).ToArray()));
             _gather.RemoveRange(0, unmatched);
         }
+    }
+
+    private int NextFrame()
+    {
+        int heartbeat = CollectionsMarshal.AsSpan(_gather).IndexOf(_heartbeatRequest);
+        int report = SenderReportStart();
+        if (report >= 0 && (heartbeat < 0 || report < heartbeat))
+            return _gather.Count - report >= SenderReportLength ? report : -1;
+        return heartbeat;
+    }
+
+    private int SenderReportStart()
+    {
+        var gathered = CollectionsMarshal.AsSpan(_gather);
+        for (int index = 0; index + SenderReportHeaderLength <= gathered.Length; index++)
+        {
+            if (gathered[index] == SenderReportCommand && gathered.Slice(index + SenderReportMarkerIndex, SenderReportMarker.Length).SequenceEqual(SenderReportMarker))
+                return index;
+        }
+        return -1;
+    }
+
+    private void ShowSenderReport(byte[] report)
+    {
+        _reportAwaited = false;
+        _missedReports = 0;
+        ResolveIssue(SenderParametersIssueKey);
+        SetDetail("Model", SenderModels.GetValueOrDefault(report[ModelIndex], $"Model code {report[ModelIndex]}"));
+        SetDetail("Version", $"{report[MajorVersionIndex]}.{report[MinorVersionIndex]:00}");
+        SetDetail("Network", (report[NetworkStatusIndex] & NetworkConnectedBit) == 0
+            ? "Not connected"
+            : $"Connected, {string.Join('.', report.Skip(IpAddressIndex).Take(IpAddressLength))}");
+        SetDetail("Temperature", string.Create(CultureInfo.InvariantCulture,
+            $"{BitConverter.ToInt16(report, TemperatureIndex) / HundredthsPerUnit:0.00} °C"));
+        SetDetail("Blackout", (report[FlagsIndex] & BlackoutBit) == 0 ? "Off" : "On");
+        SetDetail("Freeze", (report[FlagsIndex] & FreezeBit) == 0 ? "Off" : "On");
+        SetDetail("Brightness", string.Create(CultureInfo.InvariantCulture,
+            $"{BitConverter.ToUInt16(report, BrightnessIndex) / HundredthsPerUnit:0.00} %"));
+        SetDetail("Signal", (report[SignalStatusIndex] & SignalConnectedBit) == 0
+            ? "No signal"
+            : string.Create(CultureInfo.InvariantCulture,
+                $"{BitConverter.ToUInt16(report, WidthIndex)}x{BitConverter.ToUInt16(report, HeightIndex)} at {BitConverter.ToUInt16(report, FrameRateIndex) / HundredthsPerUnit:0.00} Hz"));
     }
 
     public void RecallPresetOnZ8(int preset)
@@ -67,9 +167,31 @@ public class ColorlightDeviceControlProtocolClassB : Display
         return true;
     }
 
-    protected override void RestartPolling() { }
+    protected override Task DoPoll(CancellationToken token)
+    {
+        if (CommunicationClient.ConnectionState != ConnectionState.Connected)
+        {
+            _reportAwaited = false;
+            return Task.CompletedTask;
+        }
+        if (_reportAwaited)
+            CountMissedReport();
+        _reportAwaited = true;
+        CommunicationClient.Send(SenderParametersRequest);
+        return Task.CompletedTask;
+    }
 
-    protected override Task DoPoll(CancellationToken token) => Task.CompletedTask;
+    private void CountMissedReport()
+    {
+        if (++_missedReports < MaxMissedReports)
+        {
+            using (PushProperties("CountMissedReport"))
+                LogInformation("No sender parameters report to the last request, asking again ({Missed} of {MaxMissed})", _missedReports, MaxMissedReports);
+            return;
+        }
+        RaiseOngoingIssue(SenderParametersIssueKey,
+            $"The sender did not report its parameters to the last {MaxMissedReports} requests in a row", IssueSeverity.Minor);
+    }
 
     protected override void DoPowerOn()
     {

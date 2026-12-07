@@ -400,6 +400,10 @@ public abstract class RestComms(string host, ushort port, string name)
 
     public abstract Task Post(string payload, string contentType);
     public abstract Task Post(Uri? endpoint, string payload, string contentType);
+
+    public virtual Task Post(Uri? endpoint, string payload, string contentType, IReadOnlyDictionary<string, string> headers) =>
+        throw new NotSupportedException($"{GetType().Name} does not send per-request headers");
+
     public abstract Task Put(string payload, string contentType);
     public abstract Task Put(Uri? endpoint, string content, string contentType);
 

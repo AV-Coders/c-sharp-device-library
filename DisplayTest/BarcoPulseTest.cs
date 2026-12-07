@@ -1,6 +1,9 @@
+using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using AVCoders.Core;
+using AVCoders.Core.Tests;
+using AVCoders.MediaPlayer;
 using Microsoft.Extensions.Time.Testing;
 
 namespace AVCoders.Display.Tests;
@@ -50,7 +53,10 @@ public class BarcoPulseTest
         """{"jsonrpc":"2.0","method":"property.get","params":{"property":"image.connector.sdi.detectedsignal"},"id":2}""",
         """{"jsonrpc":"2.0","method":"property.get","params":{"property":"image.connector.hdmi.detectedsignal"},"id":3}""",
         """{"jsonrpc":"2.0","method":"property.get","params":{"property":"system.state"},"id":4}""",
-        """{"jsonrpc":"2.0","method":"property.get","params":{"property":"image.window.main.source"},"id":5}"""
+        """{"jsonrpc":"2.0","method":"property.get","params":{"property":"image.window.main.source"},"id":5}""",
+        """{"jsonrpc":"2.0","method":"property.subscribe","params":{"property":["environment.alarmstate","illumination.state"]},"id":6}""",
+        """{"jsonrpc":"2.0","method":"property.get","params":{"property":"environment.alarmstate"},"id":7}""",
+        """{"jsonrpc":"2.0","method":"property.get","params":{"property":"illumination.state"},"id":8}"""
     ];
 
     private readonly FakeTimeProvider _time = new();
@@ -69,7 +75,81 @@ public class BarcoPulseTest
     private static string Seed =>
         WithId(CarriedSubscribeAck, 1) + WithId(CarriedSdiSeed, 2) + WithId(CarriedHdmiSeed, 3) + WithId(CarriedStateSeed, 4) + WithId(CarriedSourceSeed, 5);
 
-    private static List<JsonObject> RequestsOf(TestClient client) => [..client.Sent.Select(sent => (JsonObject)JsonNode.Parse(sent)!)];
+    private static List<JsonObject> RequestsOf(TestClient client)
+    {
+        lock (client.Sent)
+            return [..client.Sent.Select(sent => (JsonObject)JsonNode.Parse(sent)!)];
+    }
+
+    private static readonly string[] ConnectMethods =
+    [
+        "property.subscribe", "property.get", "property.get", "property.get", "property.get", "property.subscribe", "property.get", "property.get"
+    ];
+
+    // Invented in the shapes of the Pulse API reference guide v1.7 (system.* p.121-125, environment.alarmstate p.44-45, illumination.state p.28 and
+    // p.48, statistics.listcounters p.183, environment.getalarminfo p.138, keydispatcher.sendclickevent p.164): not captured. Check each against the device.
+    private const string InventedModel = """{"jsonrpc":"2.0","id":1,"result":"F80-4K9"}""";
+    private const string InventedSerial = """{"jsonrpc":"2.0","id":1,"result":"2590123456"}""";
+    private const string InventedArticle = """{"jsonrpc":"2.0","id":1,"result":"R9008XXX"}""";
+    private const string InventedFirmware = """{"jsonrpc":"2.0","id":1,"result":"1.9.12"}""";
+    private const string InventedAlarmOk = """{"jsonrpc":"2.0","id":1,"result":"Ok"}""";
+    private const string InventedAlarmWarning = """{"jsonrpc":"2.0","id":1,"result":"Warning"}""";
+    private const string InventedIlluminationOff = """{"jsonrpc":"2.0","id":1,"result":"Off"}""";
+    private const string InventedEmptyText = """{"jsonrpc":"2.0","id":1,"result":""}""";
+    private const string InventedCounters =
+        """{"jsonrpc":"2.0","id":1,"result":[{"name":"Projector runtime","value":1234,"unit":"hours"},{"name":"Power cycles","value":56,"unit":"number"}]}""";
+    private const string InventedAlarmInfo =
+        """{"jsonrpc":"2.0","id":1,"result":[{"severity":"Warning","timestamp":"2026-12-01T10:00:00","source":"Fan 3","description":"Speed below limit","custommessage":""},{"severity":"Alert","timestamp":"2026-12-01T10:01:00","source":"Laser bank 2","description":"Temperature high","custommessage":"Check the filter"}]}""";
+    private const string InventedNoAlarms = """{"jsonrpc":"2.0","id":1,"result":[]}""";
+    private const string InventedNoResult = """{"jsonrpc":"2.0","id":1}""";
+
+    private const int AlarmStateReadId = 7;
+    private const int FirstCommandId = 9;
+    private const string NotReadYet = "Not read yet: read while the projector is off";
+    private const string ModelRead = "property.get system.modelname";
+    private const string SerialRead = "property.get system.serialnumber";
+    private const string ArticleRead = "property.get system.articlenumber";
+    private const string FirmwareRead = "property.get system.firmwareversion";
+    private const string CountersRead = "statistics.listcounters";
+    private static readonly TimeSpan PollStep = TimeSpan.FromSeconds(23);
+
+    private static string LiveDetailReplies(int firstId) =>
+        WithId(CarriedSubscribeAck, firstId) + WithId(InventedAlarmOk, firstId + 1) + WithId(InventedIlluminationOff, firstId + 2);
+
+    private void AnswerEveryPolledRead()
+    {
+        _client.Replies[ModelRead] = InventedModel;
+        _client.Replies[SerialRead] = InventedSerial;
+        _client.Replies[ArticleRead] = InventedArticle;
+        _client.Replies[FirmwareRead] = InventedFirmware;
+        _client.Replies[CountersRead] = InventedCounters;
+    }
+
+    private void ConnectWhileOff()
+    {
+        _client.SetState(ConnectionState.Connected);
+        _client.Receive(WithId(CarriedSubscribeAck, 1) + StateChanged("standby") + LiveDetailReplies(6));
+        lock (_client.Sent)
+            _client.Sent.Clear();
+    }
+
+    private static string SubjectOf(JsonObject request) =>
+        request["params"]?["property"] is JsonValue property ? $"{request["method"]} {property}" : request["method"]!.ToString();
+
+    private int TimesSent(string subject) => RequestsOf(_client).Count(request => SubjectOf(request) == subject);
+
+    private Task UntilSent(string subject, int times) =>
+        Wait.UntilAsync(_time, PollStep, () => TimesSent(subject) >= times, $"{subject} was sent fewer than {times} times");
+
+    private async Task UntilTheFirstOffPollIsAnswered()
+    {
+        await UntilSent(CountersRead, 1);
+        await Wait.UntilAsync(() => Detail("Power cycles") == "56", "The counters reply, the first Off poll's last, was not handled");
+    }
+
+    private int StateSubscribeId() =>
+        (int)RequestsOf(_client).Last(request => request["method"]!.ToString() == "property.subscribe"
+            && request["params"]!["property"]!.AsArray().Any(property => property!.ToString() == "system.state"))["id"]!;
 
     private static List<string> MethodsOf(TestClient client) => [..RequestsOf(client).Select(request => request["method"]!.ToString())];
 
@@ -149,8 +229,8 @@ public class BarcoPulseTest
 
         _client.SetState(ConnectionState.Connected);
 
-        Assert.Equal(["property.subscribe", "property.get", "property.get", "property.get", "property.get"], MethodsOf(_client));
-        Assert.Equal([6, 7, 8, 9, 10], RequestsOf(_client).Select(request => (int)request["id"]!));
+        Assert.Equal(ConnectMethods, MethodsOf(_client));
+        Assert.Equal(Enumerable.Range(9, 8), RequestsOf(_client).Select(request => (int)request["id"]!));
     }
 
     [Fact]
@@ -162,7 +242,7 @@ public class BarcoPulseTest
         client.SetState(ConnectionState.Connected);
 
         Assert.Equal("""{"jsonrpc":"2.0","method":"authenticate","params":{"code":98765},"id":1}""", client.Sent[0]);
-        Assert.Equal(["authenticate", "property.subscribe", "property.get", "property.get", "property.get", "property.get"], MethodsOf(client));
+        Assert.Equal(["authenticate", ..ConnectMethods], MethodsOf(client));
         Assert.Equal("""{"jsonrpc":"2.0","method":"authenticate","params":{"code":"***"},"id":1}""", client.Logged[0]);
     }
 
@@ -222,7 +302,7 @@ public class BarcoPulseTest
         Audit.Record(target, "Connect");
         client.SetState(ConnectionState.Connected);
         client.Receive(WithId(CarriedSubscribeAck, 2) + WithId(CarriedSdiSeed, 3) + WithId(CarriedHdmiSeed, 4) + WithId(CarriedStateSeed, 5)
-                       + WithId(CarriedSourceSeed, 6));
+                       + WithId(CarriedSourceSeed, 6) + LiveDetailReplies(7));
 
         _time.Advance(BarcoPulse.ReplyTimeout);
 
@@ -276,10 +356,10 @@ public class BarcoPulseTest
 
         Assert.Equal(
         [
-            """{"jsonrpc":"2.0","method":"system.poweron","id":6}""",
-            """{"jsonrpc":"2.0","method":"system.poweroff","id":7}""",
-            """{"jsonrpc":"2.0","method":"property.set","params":{"property":"image.window.main.source","value":"HDMI"},"id":8}""",
-            """{"jsonrpc":"2.0","method":"property.set","params":{"property":"image.window.main.source","value":"SDI"},"id":9}"""
+            """{"jsonrpc":"2.0","method":"system.poweron","id":9}""",
+            """{"jsonrpc":"2.0","method":"system.poweroff","id":10}""",
+            """{"jsonrpc":"2.0","method":"property.set","params":{"property":"image.window.main.source","value":"HDMI"},"id":11}""",
+            """{"jsonrpc":"2.0","method":"property.set","params":{"property":"image.window.main.source","value":"SDI"},"id":12}"""
         ], _client.Sent);
     }
 
@@ -349,13 +429,13 @@ public class BarcoPulseTest
     public void ARejectedSubscribe_RaisesItsIssue_UntilASubscribeIsAccepted()
     {
         _client.SetState(ConnectionState.Connected);
-        _client.Receive(WithId(InventedInvalidParams, IdOf("property.subscribe")));
+        _client.Receive(WithId(InventedInvalidParams, StateSubscribeId()));
 
         Assert.NotNull(OngoingIssue(_projector, SubscribeRejectedIssue));
 
         _client.SetState(ConnectionState.Disconnected);
         _client.SetState(ConnectionState.Connected);
-        _client.Receive(WithId(CarriedSubscribeAck, IdOf("property.subscribe")));
+        _client.Receive(WithId(CarriedSubscribeAck, StateSubscribeId()));
 
         Assert.Null(OngoingIssue(_projector, SubscribeRejectedIssue));
     }
@@ -451,13 +531,13 @@ public class BarcoPulseTest
     public void AnAcceptedSubscribe_ClearsItsAccessIssue()
     {
         _client.SetState(ConnectionState.Connected);
-        _client.Receive(WithId(CapturedAccessError, IdOf("property.subscribe")));
+        _client.Receive(WithId(CapturedAccessError, StateSubscribeId()));
 
         Assert.NotNull(OngoingIssue(_projector, SubscribeAccessIssue));
 
         _client.SetState(ConnectionState.Disconnected);
         _client.SetState(ConnectionState.Connected);
-        _client.Receive(WithId(CarriedSubscribeAck, IdOf("property.subscribe")));
+        _client.Receive(WithId(CarriedSubscribeAck, StateSubscribeId()));
 
         Assert.Null(OngoingIssue(_projector, SubscribeAccessIssue));
     }
@@ -494,9 +574,9 @@ public class BarcoPulseTest
         _projector.SetInput(Input.Sdi);
         _client.Receive(WithId(CapturedAccessError, IdOf("property.set")));
 
-        Assert.Equal("""{"jsonrpc":"2.0","method":"property.get","params":{"property":"image.window.main.source"},"id":7}""", _client.Sent[^1]);
+        Assert.Equal("""{"jsonrpc":"2.0","method":"property.get","params":{"property":"image.window.main.source"},"id":10}""", _client.Sent[^1]);
 
-        _client.Receive(WithId(CarriedSourceSeed, 7));
+        _client.Receive(WithId(CarriedSourceSeed, 10));
 
         Assert.Equal(Input.Hdmi1, _projector.Input);
         Assert.Equal(Input.Sdi, _projector.DesiredInput);
@@ -700,14 +780,317 @@ public class BarcoPulseTest
         Assert.Equal(
             """{"jsonrpc":"2.0","method":"property.subscribe","params":{"property":["image.connector.displayport1.detectedsignal","image.connector.hdbaset.detectedsignal","system.state","image.window.main.source"]},"id":1}""",
             client.Sent[0]);
-        Assert.Equal("""{"jsonrpc":"2.0","method":"property.set","params":{"property":"image.window.main.source","value":"DisplayPort 1"},"id":6}""",
+        Assert.Equal("""{"jsonrpc":"2.0","method":"property.set","params":{"property":"image.window.main.source","value":"DisplayPort 1"},"id":9}""",
             client.Sent[^1]);
+    }
+
+    [Fact]
+    public void Construct_ShowsTheIdentityAsNotReadYet()
+    {
+        Assert.Equal([("Model", NotReadYet), ("Serial Number", NotReadYet), ("Article Number", NotReadYet), ("Firmware", NotReadYet)],
+            _projector.Details.Select(detail => (detail.Label, detail.Value)));
+    }
+
+    [Fact]
+    public void LiveDetailReplies_ShowTheAlarmStateAndIllumination_AndAskNoAlarmInfoWhenOk()
+    {
+        ConnectAndSeed();
+
+        _client.Receive(LiveDetailReplies(6));
+
+        Assert.Equal("Ok", Detail("Alarm State"));
+        Assert.Equal("Off", Detail("Illumination"));
+        Assert.DoesNotContain(_client.Sent, sent => sent.Contains("environment.getalarminfo"));
+        Assert.Empty(_projector.GetIssues());
+    }
+
+    [Fact]
+    public async Task Poll_WhileOn_SendsNoReads()
+    {
+        AnswerEveryPolledRead();
+        ConnectAndSeed();
+        var start = _time.GetUtcNow();
+
+        await Wait.UntilAsync(_time, PollStep, () => _time.GetUtcNow() - start >= 3 * PollStep, "Three polls did not pass");
+
+        Assert.Empty(RequestsOf(_client));
+        Assert.Equal(NotReadYet, Detail("Model"));
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_ReadsTheIdentityOnce_AndTheCountersOnTheFirstPollAndEveryFifth()
+    {
+        AnswerEveryPolledRead();
+        ConnectWhileOff();
+
+        await UntilSent(CountersRead, 1);
+        var first = _time.GetUtcNow();
+        await UntilSent(CountersRead, 2);
+
+        Assert.Equal(5 * PollStep, _time.GetUtcNow() - first);
+        Assert.All([ModelRead, SerialRead, ArticleRead, FirmwareRead], read => Assert.Equal(1, TimesSent(read)));
+        Assert.Equal(
+        [
+            ("Model", "F80-4K9"), ("Serial Number", "2590123456"), ("Article Number", "R9008XXX"), ("Firmware", "1.9.12"), ("Alarm State", "Ok"),
+            ("Illumination", "Off"), ("Projector runtime", "1234 hours"), ("Power cycles", "56")
+        ], _projector.Details.Select(detail => (detail.Label, detail.Value)));
+        Assert.Empty(_projector.GetIssues());
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_AsksAgainAfterAMiss_RaisesAMinorReadIssueOnTheThirdInARow_AndAGoodReplyResolvesIt()
+    {
+        AnswerEveryPolledRead();
+        _client.Replies.TryRemove(ModelRead, out _);
+        ConnectWhileOff();
+
+        await Wait.UntilAsync(_time, PollStep, () => OngoingIssue(_projector, "model-read") != null, "The model read raised no issue");
+
+        var issue = OngoingIssue(_projector, "model-read")!;
+        Assert.Equal((IssueSeverity.Minor, "The projector did not answer the model name read property.get system.modelname 3 times in a row, the last was no reply within 5 s"),
+            (issue.Severity, issue.Message));
+
+        _client.Replies[ModelRead] = InventedModel;
+        await Wait.UntilAsync(_time, PollStep, () => OngoingIssue(_projector, "model-read") == null, "The model read issue was not resolved");
+
+        Assert.Equal("F80-4K9", Detail("Model"));
+    }
+
+    [Fact]
+    public async Task Poll_WhileOff_GivenAReplyWithNoResult_CountsItAsAMiss()
+    {
+        AnswerEveryPolledRead();
+        _client.Replies[SerialRead] = InventedNoResult;
+        ConnectWhileOff();
+
+        await Wait.UntilAsync(_time, PollStep, () => OngoingIssue(_projector, "serial-read") != null, "The serial read raised no issue");
+
+        Assert.StartsWith("The projector did not answer the serial number read property.get system.serialnumber 3 times in a row, the last was ",
+            OngoingIssue(_projector, "serial-read")!.Message);
+        Assert.Equal(NotReadYet, Detail("Serial Number"));
+    }
+
+    [Fact]
+    public void AnAlarmStateOtherThanOk_ShowsItsTone_AndAsksForTheAlarmInfo()
+    {
+        ConnectAndSeed();
+
+        _client.Receive(WithId(InventedAlarmWarning, AlarmStateReadId));
+
+        Assert.Equal(new DeviceDetail("Alarm State", "Warning", DetailTone.Warning), _projector.Details.Single(d => d.Label == "Alarm State"));
+        Assert.Equal($$"""{"jsonrpc":"2.0","method":"environment.getalarminfo","id":{{FirstCommandId}}}""", _client.Sent[^1]);
+
+        _client.Receive(WithId(InventedAlarmInfo, FirstCommandId));
+
+        Assert.Equal("Warning: Fan 3: Speed below limit; Alert: Laser bank 2: Temperature high (Check the filter)", Detail("Alarms"));
+        Assert.Empty(_projector.GetIssues());
+    }
+
+    [Fact]
+    public void AnAlarmStatePush_UpdatesTheState_AndOkRemovesTheAlarms()
+    {
+        ConnectAndSeed();
+        _client.Receive(Changed("environment.alarmstate", "\"Fatal\""));
+        _client.Receive(WithId(InventedNoAlarms, IdOf("environment.getalarminfo")));
+
+        Assert.Equal(new DeviceDetail("Alarm State", "Fatal", DetailTone.Error), _projector.Details.Single(d => d.Label == "Alarm State"));
+        Assert.Equal("None", Detail("Alarms"));
+
+        _client.Receive(Changed("environment.alarmstate", "\"Ok\""));
+
+        Assert.Equal("Ok", Detail("Alarm State"));
+        Assert.Null(Detail("Alarms"));
+    }
+
+    [Fact]
+    public void AnIlluminationPush_UpdatesTheIllumination()
+    {
+        ConnectAndSeed();
+
+        _client.Receive(Changed("illumination.state", "\"On\""));
+
+        Assert.Equal("On", Detail("Illumination"));
+    }
+
+    [Theory]
+    [InlineData(InventedInvalidParams)]
+    [InlineData(CapturedAccessError)]
+    public async Task ARejectedIdentityRead_ShowsItIsNotSupported_WithNoIssue_AndIsNotAskedAgain(string error)
+    {
+        AnswerEveryPolledRead();
+        _client.Replies[ArticleRead] = error;
+        ConnectWhileOff();
+
+        await UntilSent(CountersRead, 2);
+
+        var rejection = WithId(error, IdOf("property.get", "system.articlenumber"));
+        Assert.Equal(new DeviceDetail("Article Number", $"Not supported: {rejection}", DetailTone.Normal),
+            _projector.Details.Single(d => d.Label == "Article Number"));
+        Assert.Equal(1, TimesSent(ArticleRead));
+        Assert.Empty(_projector.GetIssues());
+        Assert.Equal(CommunicationState.Okay, _projector.CommunicationState);
+    }
+
+    [Fact]
+    public async Task ARejectedCountersRead_ShowsTheCountersAreNotSupported_AndIsNotAskedAgain()
+    {
+        AnswerEveryPolledRead();
+        _client.Replies[CountersRead] = InventedInvalidParams;
+        ConnectWhileOff();
+
+        await UntilSent(CountersRead, 1);
+        var rejection = WithId(InventedInvalidParams, IdOf(CountersRead));
+        var start = _time.GetUtcNow();
+        await Wait.UntilAsync(_time, PollStep, () => _time.GetUtcNow() - start >= 6 * PollStep, "Six polls did not pass");
+
+        Assert.Equal($"Not supported: {rejection}", Detail("Counters"));
+        Assert.Equal(1, TimesSent(CountersRead));
+        Assert.Empty(_projector.GetIssues());
+    }
+
+    [Fact]
+    public void ARejectedDetailSubscribe_RaisesNoIssue()
+    {
+        ConnectAndSeed();
+
+        _client.Receive(WithId(CapturedAccessError, 6));
+
+        Assert.Empty(_projector.GetIssues());
+    }
+
+    [Fact]
+    public async Task AnEmptyIdentityValue_ShowsTheRawReply_AndCountsAsAnswered()
+    {
+        AnswerEveryPolledRead();
+        _client.Replies[SerialRead] = InventedEmptyText;
+        ConnectWhileOff();
+
+        await UntilSent(CountersRead, 2);
+
+        Assert.Equal(WithId(InventedEmptyText, IdOf("property.get", "system.serialnumber")), Detail("Serial Number"));
+        Assert.Equal(1, TimesSent(SerialRead));
+    }
+
+    [Fact]
+    public async Task Reconnect_AsksForTheIdentityAgain()
+    {
+        AnswerEveryPolledRead();
+        ConnectWhileOff();
+        await UntilTheFirstOffPollIsAnswered();
+
+        _client.SetState(ConnectionState.Disconnected);
+        ConnectWhileOff();
+        await UntilSent(ModelRead, 1);
+
+        Assert.Equal(1, TimesSent(ModelRead));
+    }
+
+    [Fact]
+    public async Task AReplyToAReadSentBeforeAReconnect_DoesNotAnswerTheReadOnTheNewConnection()
+    {
+        AnswerEveryPolledRead();
+        _client.Replies.TryRemove(ModelRead, out _);
+        ConnectWhileOff();
+        await UntilTheFirstOffPollIsAnswered();
+        var earlierModelRead = IdOf("property.get", "system.modelname");
+
+        _client.SetState(ConnectionState.Disconnected);
+        ConnectWhileOff();
+        _client.Receive(WithId(InventedModel, earlierModelRead));
+        await UntilSent(ModelRead, 1);
+
+        Assert.Equal(NotReadYet, Detail("Model"));
+    }
+
+    [Fact]
+    public async Task Disconnect_RemovesTheAlarmAndIlluminationDetails_AndKeepsTheIdentity()
+    {
+        AnswerEveryPolledRead();
+        ConnectWhileOff();
+        await UntilTheFirstOffPollIsAnswered();
+        _client.Receive(Changed("environment.alarmstate", "\"Error\""));
+        _client.Receive(WithId(InventedAlarmInfo, IdOf("environment.getalarminfo")));
+
+        _client.SetState(ConnectionState.Disconnected);
+
+        Assert.Null(Detail("Alarm State"));
+        Assert.Null(Detail("Illumination"));
+        Assert.Null(Detail("Alarms"));
+        Assert.Equal("F80-4K9", Detail("Model"));
+    }
+
+    [Theory]
+    [InlineData(RemoteButton.Enter, "RC_OK")]
+    [InlineData(RemoteButton.Button7, "RC_7")]
+    [InlineData(RemoteButton.Back, "RC_BACK")]
+    [InlineData(RemoteButton.Menu, "RC_MENU")]
+    public void SendIRCode_SendsTheClickEvent(RemoteButton button, string key)
+    {
+        ConnectAndSeed();
+
+        _projector.SendIRCode(button);
+
+        Assert.Equal([$$"""{"jsonrpc":"2.0","method":"keydispatcher.sendclickevent","params":{"key":"{{key}}"},"id":{{FirstCommandId}}}"""], _client.Sent);
+    }
+
+    [Theory]
+    [InlineData(RemoteButton.PowerOn)]
+    [InlineData(RemoteButton.PowerOff)]
+    public void SendIRCode_GivenAPowerKey_LeavesTheDesiredPowerStateUnknown(RemoteButton button)
+    {
+        ConnectAndSeed();
+        _projector.PowerOn();
+
+        _projector.SendIRCode(button);
+
+        Assert.Equal(PowerState.Unknown, _projector.DesiredPowerState);
+    }
+
+    [Fact]
+    public void SupportedButtons_HaveNoChannelSubtitleOrTransportKeys()
+    {
+        Assert.DoesNotContain(_projector.SupportedButtons, button => button is RemoteButton.ChannelUp or RemoteButton.ChannelDown or RemoteButton.Subtitle
+            or RemoteButton.Play or RemoteButton.VolumeUp or RemoteButton.Power);
+        Assert.Contains(RemoteButton.Enter, _projector.SupportedButtons);
+    }
+
+    [Fact]
+    public void AnUnsupportedButtonOrChannelOrSubtitle_SendsNothing_AndAddsAnErrorEvent()
+    {
+        ConnectAndSeed();
+
+        _projector.SendIRCode(RemoteButton.Play);
+        _projector.ChannelUp();
+        _projector.ChannelDown();
+        _projector.SetChannel(5);
+        _projector.ToggleSubtitles();
+
+        Assert.Empty(_client.Sent);
+        Assert.Equal(5, _projector.Events.Count(e => e.Type == EventType.Error));
+    }
+
+    [Fact]
+    public void ARejectedKey_RaisesTheRejectedCommandIssue_AndAnAcceptedKeyClearsIt()
+    {
+        ConnectAndSeed();
+        _projector.SendIRCode(RemoteButton.Menu);
+
+        _client.Receive(WithId(InventedInvalidParams, IdOf("keydispatcher.sendclickevent")));
+
+        Assert.NotNull(OngoingIssue(_projector, "rejected-command:remote button Menu"));
+        Assert.Single(_client.Sent);
+
+        _projector.SendIRCode(RemoteButton.Menu);
+        _client.Receive(WithId(GuidePowerAccepted, IdOf("keydispatcher.sendclickevent")));
+
+        Assert.Null(OngoingIssue(_projector, "rejected-command:remote button Menu"));
     }
 
     private sealed class TestClient : CommunicationClient
     {
         public readonly List<string> Sent = [];
         public readonly List<string> Logged = [];
+        public readonly ConcurrentDictionary<string, string> Replies = new();
 
         public TestClient() : base("Test", "host", BarcoPulse.DefaultPort, CommandStringFormat.Ascii)
         {
@@ -716,8 +1099,12 @@ public class BarcoPulseTest
 
         public override void Send(string message)
         {
-            Sent.Add(message);
+            lock (Sent)
+                Sent.Add(message);
             InvokeRequestHandlers(message);
+            var request = (JsonObject)JsonNode.Parse(message)!;
+            if (Replies.TryGetValue(SubjectOf(request), out var reply))
+                Receive(WithId(reply, (int)request["id"]!));
         }
 
         public override void Send(byte[] bytes) => throw new NotSupportedException();

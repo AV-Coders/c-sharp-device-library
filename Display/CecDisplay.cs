@@ -90,20 +90,6 @@ public class CecDisplay : Display, ISetTopBox
     private readonly Dictionary<char, string> _nonAnswers = new();
     private int _discoveryPolls;
 
-    private static readonly Dictionary<char, RemoteButton> NumberpadMap = new()
-    {
-        { '0', RemoteButton.Button0},
-        { '1', RemoteButton.Button1},
-        { '2', RemoteButton.Button2},
-        { '3', RemoteButton.Button3},
-        { '4', RemoteButton.Button4},
-        { '5', RemoteButton.Button5},
-        { '6', RemoteButton.Button6},
-        { '7', RemoteButton.Button7},
-        { '8', RemoteButton.Button8},
-        { '9', RemoteButton.Button9},
-    };
-
     private static readonly Dictionary<RemoteButton, char> RemoteButtonMap = new()
     {
         { RemoteButton.Button0, '\x20'},
@@ -553,7 +539,7 @@ public class CecDisplay : Display, ISetTopBox
             AddEvent(EventType.Error, $"Channel {channel} can't be sent: CEC has no key for '-'");
             return;
         }
-        Send(channel.ToString().SelectMany(digit => KeyPress(RemoteButtonMap[NumberpadMap[digit]], ChannelDigitSpacing)).ToArray());
+        Send(Numberpad.Digits(channel).SelectMany(button => KeyPress(RemoteButtonMap[button], ChannelDigitSpacing)).ToArray());
     }
 
     public void ToggleSubtitles()

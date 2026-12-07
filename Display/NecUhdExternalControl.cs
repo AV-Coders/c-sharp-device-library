@@ -1,4 +1,5 @@
-﻿using System.Text;
+﻿using System.Globalization;
+using System.Text;
 using AVCoders.Core;
 
 namespace AVCoders.Display;
@@ -12,6 +13,8 @@ public class NecUhdExternalControl : Display
     private readonly HashSet<NecRead> _unreadIdentity = [..IdentityReads];
     private readonly Dictionary<NecRead, int> _missedReplies = new();
     private readonly Dictionary<NecRead, int> _nullReplies = new();
+    private readonly HashSet<NecRead> _unsupportedReads = [];
+    private volatile NecRead? _selectedSensor;
     private readonly SentCommandTracker<NecCommand> _sent;
     private readonly ITimer _connectedPollStart;
     private int _polls;
@@ -42,12 +45,21 @@ public class NecUhdExternalControl : Display
     private const byte Stx = 0x02;
     private const byte Etx = 0x03;
     private const byte Delimiter = 0x0d;
+    private const int FrameBytesFromEtx = 3;
     private const int PollsPerSelfDiagnosis = 4;
+    private const int MaxIdentityReadsPerPoll = 5;
     private const int MaxMissedReplies = 3;
     private static readonly TimeSpan ReplyWait = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan ConnectedPollDelay = TimeSpan.FromMilliseconds(1500);
 
     private const string PowerStatusCode = "D6";
+    private const string TemperatureSelectOpCode = "0278";
+    private const string TemperatureOpCode = "0279";
+    private const int TemperatureValueIndex = 20;
+    private const int TemperatureValueLength = 4;
+    private const double CelsiusPerStep = 0.5;
+    private const int SecondsPerTimeStep = 5;
+    private const int TimeLength = 2;
     private const string PowerControlCode = "C203D6";
     private const string InputOpCode = "0060";
     private const string VolumeOpCode = "0062";
@@ -58,6 +70,9 @@ public class NecUhdExternalControl : Display
     private const string SerialReplyCode = "C316";
     private const string FirmwareReplyCode = "CB02";
     private const string MacAddressReplyCode = "C320";
+    private const string PowerSaveModeReplyCode = "CB0B00";
+    private const string AutoPowerSaveTimeReplyCode = "CB0B02";
+    private const string AutoStandbyTimeReplyCode = "CB0B04";
     private const string NoErrorResult = "00";
     private const string FirmwareRevisionType = "00";
     private const string MacAddressDevice = "00";
@@ -78,8 +93,28 @@ public class NecUhdExternalControl : Display
     private static readonly NecRead FirmwareRead = new("firmware version", $"CA02{FirmwareRevisionType}", FirmwareReplyCode, "firmware-read", [FirmwareLabel]);
     private static readonly NecRead MacAddressRead = new("MAC address", $"C220{MacAddressDevice}", MacAddressReplyCode, "mac-address-read", [MacAddressLabel]);
     private static readonly NecRead SelfDiagnosisRead = new("self-diagnosis", "B1", SelfDiagnosisReplyCode, "self-diagnosis-read", [SelfDiagnosisLabel, SignalLabel]);
-    private static readonly NecRead[] IdentityReads = [ModelNameRead, SerialRead, FirmwareRead, MacAddressRead];
-    private static readonly NecRead[] OffReads = [ModelNameRead, SerialRead, FirmwareRead, MacAddressRead, SelfDiagnosisRead];
+    private static readonly NecRead PowerSaveModeRead = new("power save mode", "CA0B00", PowerSaveModeReplyCode, "power-save-mode-read", ["Power Save Mode"]);
+    private static readonly NecRead AutoPowerSaveTimeRead =
+        new("auto power save time", "CA0B02", AutoPowerSaveTimeReplyCode, "auto-power-save-time-read", ["Auto Power Save Time"]);
+    private static readonly NecRead AutoStandbyTimeRead =
+        new("auto standby time", "CA0B04", AutoStandbyTimeReplyCode, "auto-standby-time-read", ["Auto Standby Time"]);
+    private static readonly NecRead[] TemperatureReads =
+    [
+        new("temperature sensor 1", $"{TemperatureSelectOpCode}0001", TemperatureOpCode, "temperature-sensor-1-read", ["Temperature Sensor 1"]),
+        new("temperature sensor 2", $"{TemperatureSelectOpCode}0002", TemperatureOpCode, "temperature-sensor-2-read", ["Temperature Sensor 2"]),
+        new("temperature sensor 3", $"{TemperatureSelectOpCode}0003", TemperatureOpCode, "temperature-sensor-3-read", ["Temperature Sensor 3"]),
+    ];
+    private static readonly NecRead[] IdentityReads =
+        [ModelNameRead, SerialRead, FirmwareRead, MacAddressRead, PowerSaveModeRead, AutoPowerSaveTimeRead, AutoStandbyTimeRead];
+    private static readonly NecRead[] CommandReads = [..IdentityReads, SelfDiagnosisRead];
+    private static readonly NecRead[] OffReads = [..CommandReads, ..TemperatureReads];
+
+    private static readonly Dictionary<string, string> PowerSaveModes = new()
+    {
+        { "00", "Auto Power Save" },
+        { "01", "Auto Standby" },
+        { "02", "Power Save Off" },
+    };
 
     private static readonly Dictionary<string, (string Fault, IssueSeverity Severity)> SelfDiagnosisFaults = new()
     {
@@ -139,6 +174,7 @@ public class NecUhdExternalControl : Display
             _unreadIdentity.UnionWith(IdentityReads);
             _missedReplies.Clear();
             _nullReplies.Clear();
+            _unsupportedReads.Clear();
         }
         _polls = 0;
         _connectedPollStart.Change(ConnectedPollDelay, Timeout.InfiniteTimeSpan);
@@ -179,27 +215,50 @@ public class NecUhdExternalControl : Display
     private async Task ReadWhileOff(CancellationToken token)
     {
         await ReadIdentity(token);
-        if (_polls++ % PollsPerSelfDiagnosis == 0)
-            await ReadSelfDiagnosis(token);
+        if (_polls++ % PollsPerSelfDiagnosis != 0)
+            return;
+        await ReadSelfDiagnosis(token);
+        foreach (var sensor in TemperatureReads)
+            await ReadTemperature(sensor, token);
     }
 
     private async Task ReadIdentity(CancellationToken token)
     {
         List<NecRead> unread;
         lock (_readsLock)
-            unread = IdentityReads.Where(_unreadIdentity.Contains).ToList();
+            unread = IdentityReads.Where(_unreadIdentity.Contains).Take(MaxIdentityReadsPerPoll).ToList();
         foreach (var read in unread)
             await Read(read, token);
     }
 
     private async Task ReadSelfDiagnosis(CancellationToken token)
     {
-        lock (_readsLock)
-        {
-            if (_nullReplies.GetValueOrDefault(SelfDiagnosisRead) >= MaxMissedReplies)
-                return;
-        }
+        if (IsUnsupported(SelfDiagnosisRead))
+            return;
         await Read(SelfDiagnosisRead, token);
+    }
+
+    private async Task ReadTemperature(NecRead sensor, CancellationToken token)
+    {
+        if (IsUnsupported(sensor))
+            return;
+        _selectedSensor = null;
+        PrepareAndSendCommand(GetCommandHeaderWithoutSoh(MessageTypeSetParameter), [Stx, ..Encoding.ASCII.GetBytes(sensor.Command), Etx],
+            MessageTypeSetParameterReply, TemperatureSelectOpCode, sensor);
+        await Task.Delay(ReplyWait, TimeProvider, token);
+        CountMissedReplies();
+        if (_selectedSensor != sensor)
+            return;
+        PrepareAndSendCommand(GetCommandHeaderWithoutSoh(MessageTypeGetParameter), [Stx, ..Encoding.ASCII.GetBytes(TemperatureOpCode), Etx],
+            MessageTypeGetParameterReply, TemperatureOpCode, sensor);
+        await Task.Delay(ReplyWait, TimeProvider, token);
+        CountMissedReplies();
+    }
+
+    private bool IsUnsupported(NecRead read)
+    {
+        lock (_readsLock)
+            return _unsupportedReads.Contains(read) || _nullReplies.GetValueOrDefault(read) >= MaxMissedReplies;
     }
 
     private async Task Read(NecRead read, CancellationToken token)
@@ -315,9 +374,9 @@ public class NecUhdExternalControl : Display
         {
             _gather.AddRange(response);
 
-            while (_gather.Contains(0x0D))
+            int endIndex;
+            while ((endIndex = FrameEnd()) > 0)
             {
-                int endIndex = _gather.IndexOf(0x0D) + 1;
                 byte[] aResponsePayload = _gather.Take(endIndex).ToArray();
                 _gather = _gather.Skip(endIndex).ToList();
 
@@ -330,6 +389,12 @@ public class NecUhdExternalControl : Display
                 _gather.Clear();
             }
         }
+    }
+
+    private int FrameEnd()
+    {
+        int etxIndex = _gather.IndexOf(Etx);
+        return etxIndex >= 0 && _gather.Count >= etxIndex + FrameBytesFromEtx ? etxIndex + FrameBytesFromEtx : 0;
     }
 
     private void ProcessResponse(byte[] response)
@@ -360,7 +425,7 @@ public class NecUhdExternalControl : Display
         string message = Encoding.Latin1.GetString(response[MessageIndex..^ReplyTrailerLength]);
         if (message == NullMessage)
             HandleNullMessage(response);
-        else if (OffReads.FirstOrDefault(candidate => message.StartsWith(candidate.ReplyCode, StringComparison.Ordinal)) is { } read)
+        else if (CommandReads.FirstOrDefault(candidate => message.StartsWith(candidate.ReplyCode, StringComparison.Ordinal)) is { } read)
             ProcessReadReply(read, message[read.ReplyCode.Length..], response);
         else if (message.IndexOf(PowerControlCode, StringComparison.Ordinal) == ResultCodeLength)
             ProcessPowerControlReply(response);
@@ -395,6 +460,13 @@ public class NecUhdExternalControl : Display
                     break;
                 case MacAddressReplyCode:
                     ShowMacAddress(data, response);
+                    break;
+                case PowerSaveModeReplyCode:
+                    ShowPowerSaveMode(data, response);
+                    break;
+                case AutoPowerSaveTimeReplyCode:
+                case AutoStandbyTimeReplyCode:
+                    ShowTime(read, data, response);
                     break;
             }
         }
@@ -456,7 +528,39 @@ public class NecUhdExternalControl : Display
 
         var sent = TakeReply(response[MessageTypeIndex], Encoding.Latin1.GetString(response, OpCodeIndex, OpCodeLength));
         using (Trigger.Resume(sent?.TriggerId))
-            ShowParameter(response);
+        {
+            if (sent?.Command.Read is { } sensor)
+                ShowTemperature(sensor, response);
+            else
+                ShowParameter(response);
+        }
+    }
+
+    private void ShowTemperature(NecRead sensor, byte[] response)
+    {
+        CommunicationState = CommunicationState.Okay;
+        if (response[8] != 0x30 || response[9] != 0x30)
+        {
+            lock (_readsLock)
+                _unsupportedReads.Add(sensor);
+            ReadAnswered(sensor);
+            ShowNotSupported(sensor, Convert.ToHexString(response));
+            return;
+        }
+        if (Encoding.Latin1.GetString(response, OpCodeIndex, OpCodeLength) == TemperatureSelectOpCode)
+        {
+            _selectedSensor = sensor;
+            return;
+        }
+        string value = Encoding.Latin1.GetString(response, TemperatureValueIndex, TemperatureValueLength);
+        if (!value.All(Uri.IsHexDigit))
+        {
+            CountUnreadableReply(sensor, response);
+            return;
+        }
+        ReadAnswered(sensor);
+        SetDetail(sensor.Labels[0], string.Create(CultureInfo.InvariantCulture, $"{(short)Convert.ToUInt16(value, 16) * CelsiusPerStep:0.0} °C"));
+        ResolveIssue(sensor.IssueKey);
     }
 
     private void ShowParameter(byte[] response)
@@ -592,6 +696,35 @@ public class NecUhdExternalControl : Display
         ReadAnswered(MacAddressRead);
         SetDetail(MacAddressLabel, data[MacAddressDevice.Length..]);
         ResolveIssue(MacAddressRead.IssueKey);
+    }
+
+    private void ShowPowerSaveMode(string mode, byte[] response)
+    {
+        if (mode.Length == 0)
+        {
+            ShowEmptyValue(PowerSaveModeRead, response);
+            return;
+        }
+        ReadAnswered(PowerSaveModeRead);
+        SetDetail(PowerSaveModeRead.Labels[0], PowerSaveModes.GetValueOrDefault(mode, mode));
+        ResolveIssue(PowerSaveModeRead.IssueKey);
+    }
+
+    private void ShowTime(NecRead read, string time, byte[] response)
+    {
+        if (time.Length == 0)
+        {
+            ShowEmptyValue(read, response);
+            return;
+        }
+        if (time.Length != TimeLength || !time.All(Uri.IsHexDigit))
+        {
+            CountUnreadableReply(read, response);
+            return;
+        }
+        ReadAnswered(read);
+        SetDetail(read.Labels[0], $"{Convert.ToInt32(time, 16) * SecondsPerTimeStep} s");
+        ResolveIssue(read.IssueKey);
     }
 
     private void ShowSelfDiagnosis(string codes, byte[] response)
