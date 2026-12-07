@@ -35,15 +35,20 @@ public class CameraHub() : GroupHub<ICameraHub>(Connections)
             ReportUnknownGroup(groupName);
             return;
         }
-        await Clients.Caller.OnPowerStateChanged(cameraManager.PowerState);
-        await Clients.Caller.OnPresetDefinitionChanged(cameraManager.PresetDefinitions());
+        await SendSnapshot(Clients.Caller, cameraManager);
+    }
+
+    internal static async Task SendSnapshot(ICameraHub client, CameraManager cameraManager)
+    {
+        await client.OnPowerStateChanged(cameraManager.PowerState);
+        await client.OnPresetDefinitionChanged(cameraManager.PresetDefinitions());
         if (cameraManager.LastRecalledPreset == -1)
-            await Clients.Caller.OnPresetCleared();
+            await client.OnPresetCleared();
         else
-            await Clients.Caller.OnPresetRecalled(cameraManager.LastRecalledPreset);
-        await Clients.Caller.OnTrackingCapabilityChanged(cameraManager.SupportsTracking);
+            await client.OnPresetRecalled(cameraManager.LastRecalledPreset);
+        await client.OnTrackingCapabilityChanged(cameraManager.SupportsTracking);
         if (cameraManager.SupportsTracking)
-            await Clients.Caller.OnTrackingModeChanged(cameraManager.TrackingMode);
+            await client.OnTrackingModeChanged(cameraManager.TrackingMode);
     }
 
     public void RecallPreset(string groupName, int index)

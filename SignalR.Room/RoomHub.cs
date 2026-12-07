@@ -34,9 +34,14 @@ public class RoomHub() : GroupHub<IRoomHub>(Connections)
             ReportUnknownGroup(groupName);
             return;
         }
-        await Clients.Caller.OnPowerStateChanged(roomManager.PowerState);
-        await Clients.Caller.OnPropertiesSnapshot(roomManager.GetProperties());
-        await Clients.Caller.OnRoomLinkChanged(roomManager.Link);
+        await SendSnapshot(Clients.Caller, roomManager);
+    }
+
+    internal static async Task SendSnapshot(IRoomHub client, RoomManager roomManager)
+    {
+        await client.OnPowerStateChanged(roomManager.PowerState);
+        await client.OnPropertiesSnapshot(roomManager.GetProperties());
+        await client.OnRoomLinkChanged(roomManager.Link);
     }
 
     public void PowerOn(string groupName)

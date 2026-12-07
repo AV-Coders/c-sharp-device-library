@@ -18,6 +18,22 @@ public class VolumeUiSignalR : DeviceBase
         // Subscribe to volume change events
         _volumeManager.OnVolumeLevelChanged += OnVolumeLevelChanged;
         _volumeManager.OnVolumeMuteChanged += OnVolumeMuteChanged;
+        SendTheStartingState();
+    }
+
+    private async void SendTheStartingState()
+    {
+        using (PushProperties("SendTheStartingState"))
+        {
+            try
+            {
+                await VolumeHub.SendSnapshot(_hubContext.Clients.Group(Name), _volumeManager);
+            }
+            catch (Exception e)
+            {
+                LogException(e, "Sending the starting state to the group failed");
+            }
+        }
     }
 
     private async void OnVolumeLevelChanged(int index, VolumeControl control)

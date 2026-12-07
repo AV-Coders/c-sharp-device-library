@@ -15,3 +15,4 @@ Published to [nuget.org](https://www.nuget.org/packages/AVCoders.SignalR.Source)
 - `ISourceHub` / `SourceHub`
 - `SourceDefinition` - name, subtitle, icon, connected state and preview URL
 - `SourceUiSignalR` and `SourceManager`
+  - When `SourceUiSignalR` registers the manager with the hub, it sends the group what `JoinGroup` sends: the source list, then the selected source index when the current source is in the list. A UI that joined the group before registration gets its starting state this way.

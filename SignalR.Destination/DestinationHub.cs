@@ -34,7 +34,12 @@ public class DestinationHub() : GroupHub<IDestinationHub>(Connections)
             ReportUnknownGroup(groupName);
             return;
         }
-        await Clients.Caller.OnDestinationChanged(destinationManager.Snapshot);
+        await SendSnapshot(Clients.Caller, destinationManager);
+    }
+
+    internal static async Task SendSnapshot(IDestinationHub client, DestinationManager destinationManager)
+    {
+        await client.OnDestinationChanged(destinationManager.Snapshot);
     }
 
     public void RouteSource(string groupName, string sourceId)

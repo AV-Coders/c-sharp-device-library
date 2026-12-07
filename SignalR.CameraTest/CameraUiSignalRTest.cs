@@ -21,6 +21,34 @@ public class CameraUiSignalRTest
         _hubContext.Setup(h => h.Clients).Returns(_hubClients.Object);
 
         _ui = new CameraUiSignalR(_manager, _hubContext.Object);
+        _groupClient.Invocations.Clear();
+        _hubClients.Invocations.Clear();
+    }
+
+    [Fact]
+    public async Task ConnectionJoinedBeforeRegistration_ReceivesTheSnapshotWhenTheManagerRegisters()
+    {
+        var camera = new TrackingTestCamera($"LateCam-{Guid.NewGuid()}");
+        var manager = new CameraManager(camera);
+        camera.SetPowerStateForTest(PowerState.On);
+        camera.SetLastRecalledPresetForTest(3);
+        camera.SetTrackingModeForTest(CameraTrackingMode.Auto);
+        var groupClient = new Mock<ICameraHub>();
+        _hubClients.Setup(c => c.Group(manager.Name)).Returns(groupClient.Object);
+        var harness = CameraHubTestHarness.CreateHub();
+        await harness.Hub.JoinGroup(manager.Name);
+
+        _ = new CameraUiSignalR(manager, _hubContext.Object);
+
+        harness.GroupsMock.Verify(g => g.AddToGroupAsync(
+            It.IsAny<string>(), manager.Name, It.IsAny<CancellationToken>()), Times.Once);
+        harness.CallerMock.VerifyNoOtherCalls();
+        groupClient.Verify(c => c.OnPowerStateChanged(PowerState.On), Times.Once);
+        groupClient.Verify(c => c.OnPresetDefinitionChanged(manager.PresetDefinitions()), Times.Once);
+        groupClient.Verify(c => c.OnPresetRecalled(3), Times.Once);
+        groupClient.Verify(c => c.OnTrackingCapabilityChanged(true), Times.Once);
+        groupClient.Verify(c => c.OnTrackingModeChanged(CameraTrackingMode.Auto), Times.Once);
+        groupClient.VerifyNoOtherCalls();
     }
 
     public static TheoryData<string, Action<CameraUiSignalR>, Func<TestCamera, bool>> PowerCommands => new()
@@ -77,6 +105,8 @@ public class CameraUiSignalRTest
         hubClients.Setup(c => c.Group(It.IsAny<string>())).Returns(groupClient.Object);
         hubContext.Setup(h => h.Clients).Returns(hubClients.Object);
         _ = new CameraUiSignalR(manager, hubContext.Object);
+        groupClient.Invocations.Clear();
+        hubClients.Invocations.Clear();
 
         manager.SetTracking(CameraTrackingMode.Auto);
 

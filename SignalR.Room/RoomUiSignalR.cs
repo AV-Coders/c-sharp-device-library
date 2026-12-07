@@ -18,6 +18,22 @@ public class RoomUiSignalR : DeviceBase
         _roomManager.PowerStateHandlers += OnRoomPowerStateChanged;
         _roomManager.OnPropertyChanged += OnRoomPropertyChanged;
         _roomManager.OnLinkChanged += OnRoomLinkChanged;
+        SendTheStartingState();
+    }
+
+    private async void SendTheStartingState()
+    {
+        using (PushProperties("SendTheStartingState"))
+        {
+            try
+            {
+                await RoomHub.SendSnapshot(_hubContext.Clients.Group(Name), _roomManager);
+            }
+            catch (Exception e)
+            {
+                LogException(e, "Sending the starting state to the group failed");
+            }
+        }
     }
 
     private async void OnRoomPowerStateChanged(PowerState state)

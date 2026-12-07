@@ -17,6 +17,22 @@ public class DestinationUiSignalR : DeviceBase
         DestinationHub.RegisterDestinationManager(Name, destinationManager);
 
         _destinationManager.OnDestinationChanged += OnDestinationChanged;
+        SendTheStartingState();
+    }
+
+    private async void SendTheStartingState()
+    {
+        using (PushProperties("SendTheStartingState"))
+        {
+            try
+            {
+                await DestinationHub.SendSnapshot(_hubContext.Clients.Group(Name), _destinationManager);
+            }
+            catch (Exception e)
+            {
+                LogException(e, "Sending the starting state to the group failed");
+            }
+        }
     }
 
     private async void OnDestinationChanged(DestinationDefinition destination)

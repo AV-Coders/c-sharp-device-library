@@ -22,6 +22,30 @@ public class SetTopBoxUiSignalRTest
         _hubContext.Setup(h => h.Clients).Returns(_hubClients.Object);
 
         _ui = new SetTopBoxUiSignalR(_manager, _hubContext.Object);
+        _groupClient.Invocations.Clear();
+        _hubClients.Invocations.Clear();
+    }
+
+    [Fact]
+    public async Task ConnectionJoinedBeforeRegistration_ReceivesTheSnapshotWhenTheManagerRegisters()
+    {
+        var groupName = $"ui-stb-late-{Guid.NewGuid()}";
+        var device = new TestSetTopBox();
+        device.SetPowerStateForTest(PowerState.On);
+        var manager = new SetTopBoxManager(groupName, device, "AppleTv");
+        var groupClient = new Mock<ISetTopBoxHub>();
+        _hubClients.Setup(c => c.Group(groupName)).Returns(groupClient.Object);
+        var harness = SetTopBoxHubTestHarness.CreateHub();
+        await harness.Hub.JoinGroup(groupName);
+
+        _ = new SetTopBoxUiSignalR(manager, _hubContext.Object);
+
+        harness.GroupsMock.Verify(g => g.AddToGroupAsync(
+            It.IsAny<string>(), groupName, It.IsAny<CancellationToken>()), Times.Once);
+        harness.CallerMock.VerifyNoOtherCalls();
+        groupClient.Verify(c => c.UpdateSetTopBox(
+            It.Is<SetTopBoxState>(s => s.Name == groupName && s.SourceId == "AppleTv" && s.PowerState == PowerState.On)), Times.Once);
+        groupClient.VerifyNoOtherCalls();
     }
 
     public static TheoryData<string, Action<SetTopBoxUiSignalR>, Func<TestSetTopBox, bool>> PowerCommands => new()

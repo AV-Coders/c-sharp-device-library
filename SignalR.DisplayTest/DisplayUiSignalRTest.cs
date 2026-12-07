@@ -21,6 +21,36 @@ public class DisplayUiSignalRTest
         _hubContext.Setup(h => h.Clients).Returns(_hubClients.Object);
 
         _ui = new DisplayUiSignalR(_manager, _hubContext.Object);
+        _groupClient.Invocations.Clear();
+        _hubClients.Invocations.Clear();
+    }
+
+    [Fact]
+    public async Task ConnectionJoinedBeforeRegistration_ReceivesTheSnapshotWhenTheManagerRegisters()
+    {
+        var display = new TestDisplay($"LateDisplay-{Guid.NewGuid()}");
+        var manager = new DisplayManager(display);
+        display.SetPowerStateForTest(PowerState.On);
+        display.SetInputForTest(Input.Hdmi2);
+        display.SetVolumeForTest(40);
+        display.SetAudioMuteForTest(MuteState.On);
+        var groupClient = new Mock<IDisplayHub>();
+        _hubClients.Setup(c => c.Group(manager.Name)).Returns(groupClient.Object);
+        var harness = DisplayHubTestHarness.CreateHub();
+        await harness.Hub.JoinGroup(manager.Name);
+
+        _ = new DisplayUiSignalR(manager, _hubContext.Object);
+
+        harness.GroupsMock.Verify(g => g.AddToGroupAsync(
+            It.IsAny<string>(), manager.Name, It.IsAny<CancellationToken>()), Times.Once);
+        harness.CallerMock.VerifyNoOtherCalls();
+        groupClient.Verify(c => c.OnPowerStateChanged(PowerState.On), Times.Once);
+        groupClient.Verify(c => c.OnSupportedInputsChanged(
+            It.Is<IReadOnlyList<Input>>(inputs => inputs.SequenceEqual(manager.SupportedInputs))), Times.Once);
+        groupClient.Verify(c => c.OnInputChanged(Input.Hdmi2), Times.Once);
+        groupClient.Verify(c => c.OnVolumeChanged(40), Times.Once);
+        groupClient.Verify(c => c.OnAudioMuteChanged(MuteState.On), Times.Once);
+        groupClient.VerifyNoOtherCalls();
     }
 
     public static TheoryData<string, Action<DisplayUiSignalR>, Func<TestDisplay, bool>> PowerCommands => new()

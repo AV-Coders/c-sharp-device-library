@@ -14,4 +14,5 @@ Published to [nuget.org](https://www.nuget.org/packages/AVCoders.SignalR.Display
 
 - `IDisplayHub`
 - `DisplayUiSignalR` - subscribes to an `AVCoders.Display.Display` and rebroadcasts state
+  - When it registers the `DisplayManager` with the hub, it sends the group what `JoinGroup` sends: power, supported inputs, input, volume and audio mute. A UI that joined the group before registration gets its starting state this way.
 - `DisplayManager`

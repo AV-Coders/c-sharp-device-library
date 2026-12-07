@@ -15,3 +15,4 @@ Published to [nuget.org](https://www.nuget.org/packages/AVCoders.SignalR.Destina
 - `IDestinationHub`
 - `DestinationDefinition` - name, id, icon, routed source and video mute state
 - `DestinationUiSignalR` and `DestinationManager`
+  - When `DestinationUiSignalR` registers the manager with the hub, it sends the group the current `DestinationDefinition`, as `JoinGroup` does. A UI that joined the group before registration gets its starting state this way.

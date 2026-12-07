@@ -9,6 +9,7 @@ public class ScreenTechnicsConnectTest
 {
     private const int MoveSeconds = 2;
     private static readonly TimeSpan ConnectedSettleTime = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan ReversePause = TimeSpan.FromSeconds(1);
     private static readonly Actor Presser = new(ActorKind.Panel, "192.0.2.40", "ScreenTechnicsConnectTest", "LECTERN-PANEL", "connection-1");
     private readonly FakeTimeProvider _time = new();
     private readonly ScreenTechnicsConnect _motor;
@@ -29,6 +30,15 @@ public class ScreenTechnicsConnectTest
     private int Sends() => _mockClient.Invocations.Count(invocation => invocation.Method.Name == nameof(TcpClient.Send));
 
     private int Disconnects() => _mockClient.Invocations.Count(invocation => invocation.Method.Name == nameof(TcpClient.Disconnect));
+
+    private List<string> Sent() => _mockClient.Invocations
+        .Where(invocation => invocation.Method.Name == nameof(TcpClient.Send))
+        .Select(invocation => (string)invocation.Arguments[0])
+        .ToList();
+
+    private void ConnectionStateIs(ConnectionState state) =>
+        typeof(CommunicationClient).GetProperty(nameof(CommunicationClient.ConnectionState))!
+            .SetValue(_mockClient.Object, state);
 
     [Fact]
     public async Task Raise_SendsTheCommand()
@@ -134,14 +144,14 @@ public class ScreenTechnicsConnectTest
     [Fact]
     public async Task CommandQueuedWhileTheQueuedOneIsSent_IsKeptForTheNextConnection()
     {
-        _mockClient.Setup(x => x.Send("30 1\r")).Callback(() => _motor.Lower());
+        _mockClient.Setup(x => x.Send("30 1\r")).Callback(() => _motor.Stop());
         _motor.Raise();
 
         await Connect();
-        _mockClient.Verify(x => x.Send("33 1\r"), Times.Never);
+        _mockClient.Verify(x => x.Send("36 1\r"), Times.Never);
         await Connect();
 
-        _mockClient.Verify(x => x.Send("33 1\r"), Times.Once);
+        _mockClient.Verify(x => x.Send("36 1\r"), Times.Once);
     }
 
     [Fact]
@@ -166,6 +176,154 @@ public class ScreenTechnicsConnectTest
         await Connect();
 
         Assert.Equal(CommunicationState.SendOnly, _motor.CommunicationState);
+    }
+
+    [Fact]
+    public async Task Reverse_MidMove_StopsThenMovesTheOtherWayAfterThePause()
+    {
+        ConnectionStateIs(ConnectionState.Connected);
+        _motor.Raise();
+
+        _motor.Lower();
+        Assert.Equal(["30 1\r", "36 1\r"], Sent());
+        _time.Advance(ReversePause - TimeSpan.FromTicks(1));
+        Assert.Equal(["30 1\r", "36 1\r"], Sent());
+        _time.Advance(TimeSpan.FromTicks(1));
+
+        await Wait.UntilAsync(() => Sent().Count == 3, "The move was never sent after the reverse pause");
+        Assert.Equal(["30 1\r", "36 1\r", "33 1\r"], Sent());
+        Assert.Equal(RelayAction.Lower, _motor.CurrentMoveAction);
+    }
+
+    [Fact]
+    public async Task SameDirection_MidMove_SendsOnlyTheCommand()
+    {
+        ConnectionStateIs(ConnectionState.Connected);
+        _motor.Lower();
+
+        _motor.Lower();
+
+        await Wait.UntilAsync(_time, TimeSpan.FromSeconds(MoveSeconds), () => Disconnects() == 2,
+            "The client was never disconnected after the move");
+        Assert.Equal(["33 1\r", "33 1\r"], Sent());
+    }
+
+    [Fact]
+    public async Task Reverse_AfterTheTravelTime_SendsOnlyTheCommand()
+    {
+        ConnectionStateIs(ConnectionState.Connected);
+        _motor.Raise();
+        await Wait.UntilAsync(_time, TimeSpan.FromSeconds(MoveSeconds), () => _motor.CurrentMoveAction == RelayAction.None,
+            "The move never ended");
+
+        _motor.Lower();
+
+        await Wait.UntilAsync(_time, TimeSpan.FromSeconds(MoveSeconds), () => Disconnects() == 3,
+            "The client was never disconnected after the second move");
+        Assert.Equal(["30 1\r", "33 1\r"], Sent());
+    }
+
+    [Fact]
+    public async Task Reverse_WhileConnecting_SendsTheStopOnConnectingThenTheMoveUnderTheReversingTriggerId()
+    {
+        var sentUnder = new List<(string Message, string? TriggerId)>();
+        _mockClient.Setup(x => x.Send(It.IsAny<string>())).Callback<string>(message => sentUnder.Add((message, Trigger.Id)));
+        _motor.Raise();
+        var reverse = Trigger.Start();
+        _motor.Lower();
+
+        Trigger.Start();
+        ConnectionStateIs(ConnectionState.Connected);
+
+        await Wait.UntilAsync(_time, ConnectedSettleTime, () => sentUnder.Count == 2,
+            "The stop and the move were never sent after connecting");
+        Assert.Equal([("36 1\r", reverse), ("33 1\r", reverse)], sentUnder);
+    }
+
+    [Fact]
+    public async Task Reverse_ASecondTimeWithinTheFirstMovesTravelTime_ReversesAgain()
+    {
+        const int travelSeconds = 39;
+        var raisedAt = TimeSpan.FromSeconds(20);
+        var loweredAgainAt = TimeSpan.FromSeconds(40);
+        var motor = new ScreenTechnicsConnect("Projector Screen", _mockClient.Object, RelayAction.Lower, 1, travelSeconds, _time);
+        ConnectionStateIs(ConnectionState.Connected);
+        await Task.Run(motor.Lower);
+
+        _time.Advance(raisedAt);
+        await Task.Run(motor.Raise);
+        await Wait.UntilAsync(_time, ReversePause, () => Sent().Count == 3, "The first reversal's move was never sent");
+
+        _time.Advance(loweredAgainAt - raisedAt - ReversePause);
+        await Task.Run(motor.Lower);
+
+        await Wait.UntilAsync(_time, ReversePause, () => Sent().Count == 5, "The second reversal's move was never sent");
+        Assert.Equal(["33 1\r", "36 1\r", "30 1\r", "36 1\r", "33 1\r"], Sent());
+    }
+
+    [Fact]
+    public async Task Reverse_KeepsTheConnectionOpenForTheWholeReversedMove()
+    {
+        ConnectionStateIs(ConnectionState.Connected);
+        _motor.Raise();
+        _motor.Lower();
+        await Wait.UntilAsync(_time, ReversePause, () => Sent().Count == 3, "The move was never sent after the reverse pause");
+
+        _time.Advance(TimeSpan.FromSeconds(MoveSeconds) - TimeSpan.FromTicks(1));
+        Assert.Equal(1, Disconnects());
+        _time.Advance(TimeSpan.FromTicks(1));
+
+        await Wait.UntilAsync(() => Disconnects() == 2, "The client was never disconnected after the reversed move");
+    }
+
+    [Fact]
+    public async Task StopDuringTheReversePause_CancelsTheMove()
+    {
+        ConnectionStateIs(ConnectionState.Connected);
+        _motor.Raise();
+        _motor.Lower();
+
+        _motor.Stop();
+
+        await Wait.UntilAsync(_time, TimeSpan.FromSeconds(MoveSeconds), () => Disconnects() == 2,
+            "The client was never disconnected after the stop");
+        Assert.Equal(["30 1\r", "36 1\r", "36 1\r"], Sent());
+        Assert.Equal(RelayAction.None, _motor.CurrentMoveAction);
+    }
+
+    [Fact]
+    public async Task SameDirectionDuringTheReversePause_LeavesTheMovePending()
+    {
+        ConnectionStateIs(ConnectionState.Connected);
+        _motor.Raise();
+        _motor.Lower();
+
+        _motor.Lower();
+        _time.Advance(ReversePause - TimeSpan.FromTicks(1));
+        Assert.Equal(["30 1\r", "36 1\r"], Sent());
+        _time.Advance(TimeSpan.FromTicks(1));
+
+        await Wait.UntilAsync(_time, TimeSpan.FromSeconds(MoveSeconds), () => Disconnects() == 2,
+            "The client was never disconnected after the reversed move");
+        Assert.Equal(["30 1\r", "36 1\r", "33 1\r"], Sent());
+    }
+
+    [Fact]
+    public async Task Reverse_TheMoveAfterThePause_IsSentByThePresserUnderTheirTriggerId()
+    {
+        Actor? movedBy = null;
+        string? movedUnder = null;
+        _mockClient.Setup(x => x.Send("33 1\r")).Callback(() => (movedBy, movedUnder) = (Actor.Current, Trigger.Id));
+        ConnectionStateIs(ConnectionState.Connected);
+        _motor.Raise();
+        var reverse = Trigger.Start();
+        AsAPerson.Run(Presser, _motor.Lower);
+
+        Trigger.Start();
+
+        await Wait.UntilAsync(_time, ReversePause, () => movedBy != null, "The move was never sent after the reverse pause");
+        Assert.Equal(Presser, movedBy);
+        Assert.Equal(reverse, movedUnder);
     }
 
     [Fact]

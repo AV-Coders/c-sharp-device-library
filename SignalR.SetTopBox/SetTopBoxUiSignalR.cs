@@ -16,6 +16,22 @@ public class SetTopBoxUiSignalR : DeviceBase
         SetTopBoxHub.RegisterSetTopBoxManager(Name, setTopBoxManager);
 
         _setTopBoxManager.StateChanged += OnStateChanged;
+        SendTheStartingState();
+    }
+
+    private async void SendTheStartingState()
+    {
+        using (PushProperties("SendTheStartingState"))
+        {
+            try
+            {
+                await SetTopBoxHub.SendSnapshot(_hubContext.Clients.Group(Name), _setTopBoxManager);
+            }
+            catch (Exception e)
+            {
+                LogException(e, "Sending the starting state to the group failed");
+            }
+        }
     }
 
     private async void OnStateChanged(SetTopBoxState state)

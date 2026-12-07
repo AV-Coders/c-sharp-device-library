@@ -34,7 +34,12 @@ public class VolumeHub() : GroupHub<IVolumeHub>(Connections)
             ReportUnknownGroup(groupName);
             return;
         }
-        await Clients.Caller.OnVolumeControlsChanged(volumeManager.VolumeControls);
+        await SendSnapshot(Clients.Caller, volumeManager);
+    }
+
+    internal static async Task SendSnapshot(IVolumeHub client, VolumeManager volumeManager)
+    {
+        await client.OnVolumeControlsChanged(volumeManager.VolumeControls);
     }
 
     public void SetVolumeLevel(string groupName, int index, ushort level)

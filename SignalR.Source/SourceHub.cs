@@ -32,11 +32,16 @@ public class SourceHub() : GroupHub<ISourceHub>(Connections)
             ReportUnknownGroup(groupName);
             return;
         }
-        await Clients.Caller.UpdateSourceList(sourceManager.Sources);
+        await SendSnapshot(Clients.Caller, sourceManager);
+    }
+
+    internal static async Task SendSnapshot(ISourceHub client, SourceManager sourceManager)
+    {
+        await client.UpdateSourceList(sourceManager.Sources);
         var index = sourceManager.Sources.FindIndex(s => s.SourceId == sourceManager.CurrentSource);
         if (index != -1)
         {
-            await Clients.Caller.UpdateSourceIndex(index);
+            await client.UpdateSourceIndex(index);
         }
     }
 

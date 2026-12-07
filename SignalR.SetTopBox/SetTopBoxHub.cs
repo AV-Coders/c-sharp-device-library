@@ -35,7 +35,12 @@ public class SetTopBoxHub() : GroupHub<ISetTopBoxHub>(Connections)
             ReportUnknownGroup(groupName);
             return;
         }
-        await Clients.Caller.UpdateSetTopBox(setTopBoxManager.State);
+        await SendSnapshot(Clients.Caller, setTopBoxManager);
+    }
+
+    internal static async Task SendSnapshot(ISetTopBoxHub client, SetTopBoxManager setTopBoxManager)
+    {
+        await client.UpdateSetTopBox(setTopBoxManager.State);
     }
 
     public Task<SetTopBoxState?> GetState(string groupName)

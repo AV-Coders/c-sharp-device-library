@@ -33,11 +33,13 @@ Client to server (`SetTopBoxHub`):
 
 A call for an unknown group is dropped as before, and is also reported as an ongoing `unknown-group:<group>` issue on `SetTopBoxHub.Connections`: see the `AVCoders.SignalR.Connections` README.
 
+`JoinGroup` for a group with no manager yet still joins the group. When `SetTopBoxUiSignalR` registers the manager, it sends the group `UpdateSetTopBox` with the current state, as `JoinGroup` does, so a UI that joined first gets the starting state.
+
 Server to client (`ISetTopBoxHub`):
 
 | Method | Notes |
 | --- | --- |
-| `UpdateSetTopBox(SetTopBoxState state)` | Sent on join and whenever power, desired power, comms or active-source state changes. |
+| `UpdateSetTopBox(SetTopBoxState state)` | Sent on join, on registration and whenever power, desired power, comms or active-source state changes. |
 
 Commands are fire-and-forget: the hub returns as soon as the work is queued, and the new state comes back through `UpdateSetTopBox`.
 

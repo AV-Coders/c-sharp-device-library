@@ -35,11 +35,16 @@ public class DisplayHub() : GroupHub<IDisplayHub>(Connections)
             ReportUnknownGroup(groupName);
             return;
         }
-        await Clients.Caller.OnPowerStateChanged(displayManager.PowerState);
-        await Clients.Caller.OnSupportedInputsChanged(displayManager.SupportedInputs);
-        await Clients.Caller.OnInputChanged(displayManager.Input);
-        await Clients.Caller.OnVolumeChanged(displayManager.Volume);
-        await Clients.Caller.OnAudioMuteChanged(displayManager.AudioMute);
+        await SendSnapshot(Clients.Caller, displayManager);
+    }
+
+    internal static async Task SendSnapshot(IDisplayHub client, DisplayManager displayManager)
+    {
+        await client.OnPowerStateChanged(displayManager.PowerState);
+        await client.OnSupportedInputsChanged(displayManager.SupportedInputs);
+        await client.OnInputChanged(displayManager.Input);
+        await client.OnVolumeChanged(displayManager.Volume);
+        await client.OnAudioMuteChanged(displayManager.AudioMute);
     }
 
     public void PowerOn(string groupName) => InvokeDisplayAction(groupName, "PowerOn", d => d.PowerOn());

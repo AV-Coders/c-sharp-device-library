@@ -22,6 +22,34 @@ public class RoomUiSignalRTest
         _hubContext.Setup(h => h.Clients).Returns(_hubClients.Object);
 
         _ui = new RoomUiSignalR(_manager, _hubContext.Object);
+        _groupClient.Invocations.Clear();
+        _hubClients.Invocations.Clear();
+    }
+
+    [Fact]
+    public async Task ConnectionJoinedBeforeRegistration_ReceivesTheSnapshotWhenTheManagerRegisters()
+    {
+        var groupName = $"ui-room-late-{Guid.NewGuid()}";
+        var device = new TestDevice(groupName);
+        device.SetPowerStateForTest(PowerState.On);
+        var manager = new RoomManager(device);
+        manager.SetProperty("status", "in-meeting");
+        manager.SetLinkPartner("Room B");
+        var groupClient = new Mock<IRoomHub>();
+        _hubClients.Setup(c => c.Group(groupName)).Returns(groupClient.Object);
+        var harness = RoomHubTestHarness.CreateHub();
+        await harness.Hub.JoinGroup(groupName);
+
+        _ = new RoomUiSignalR(manager, _hubContext.Object);
+
+        harness.GroupsMock.Verify(g => g.AddToGroupAsync(
+            It.IsAny<string>(), groupName, It.IsAny<CancellationToken>()), Times.Once);
+        harness.CallerMock.VerifyNoOtherCalls();
+        groupClient.Verify(c => c.OnPowerStateChanged(PowerState.On), Times.Once);
+        groupClient.Verify(c => c.OnPropertiesSnapshot(
+            It.Is<Dictionary<string, string>>(properties => properties.Count == 1 && properties["status"] == "in-meeting")), Times.Once);
+        groupClient.Verify(c => c.OnRoomLinkChanged(new RoomLinkStatus(false, RoomLinkState.Unlinked, "Room B")), Times.Once);
+        groupClient.VerifyNoOtherCalls();
     }
 
     [Fact]

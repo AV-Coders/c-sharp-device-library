@@ -34,14 +34,16 @@ Client to server (`RoomHub`):
 
 A call for an unknown group is dropped, and is reported as an ongoing `unknown-group:<group>` issue on `RoomHub.Connections`: see the `AVCoders.SignalR.Connections` README. `HubAuditFilter` records `LinkRooms` and `UnlinkRooms` as `Room.LinkRooms` and `Room.UnlinkRooms` against the group, like the other commands.
 
+`JoinGroup` for a group with no manager yet still joins the group. When `RoomUiSignalR` registers the manager, it sends the group `OnPowerStateChanged`, `OnPropertiesSnapshot` and `OnRoomLinkChanged`, in the same order as `JoinGroup`, so a UI that joined first gets the starting state.
+
 Server to client (`IRoomHub`):
 
 | Method | Notes |
 | --- | --- |
-| `OnPowerStateChanged(PowerState state)` | Sent on join and whenever the device's power changes. |
-| `OnPropertiesSnapshot(Dictionary<string, string> properties)` | Sent on join. |
+| `OnPowerStateChanged(PowerState state)` | Sent on join, on registration and whenever the device's power changes. |
+| `OnPropertiesSnapshot(Dictionary<string, string> properties)` | Sent on join and on registration. |
 | `OnPropertyChanged(string key, string value)` | Sent on every `RoomManager.SetProperty`. |
-| `OnRoomLinkChanged(RoomLinkStatus link)` | Sent on join and whenever `SetLinkSupported`, `SetLinkPartner` or `SetLinkState` changes the status. Setting a value it already has sends nothing. |
+| `OnRoomLinkChanged(RoomLinkStatus link)` | Sent on join, on registration and whenever `SetLinkSupported`, `SetLinkPartner` or `SetLinkState` changes the status. Setting a value it already has sends nothing. |
 
 Commands are fire-and-forget: the hub returns as soon as the work is queued, and the new state comes back through the callbacks.
 

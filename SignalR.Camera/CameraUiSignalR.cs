@@ -20,6 +20,22 @@ public class CameraUiSignalR : DeviceBase
         _cameraManager.OnPresetRecalled += OnPresetRecalled;
         _cameraManager.OnPresetCleared += OnPresetCleared;
         _cameraManager.OnTrackingModeChanged += OnTrackingModeChanged;
+        SendTheStartingState();
+    }
+
+    private async void SendTheStartingState()
+    {
+        using (PushProperties("SendTheStartingState"))
+        {
+            try
+            {
+                await CameraHub.SendSnapshot(_hubContext.Clients.Group(Name), _cameraManager);
+            }
+            catch (Exception e)
+            {
+                LogException(e, "Sending the starting state to the group failed");
+            }
+        }
     }
 
     private async void OnCameraPowerStateChanged(PowerState state) =>

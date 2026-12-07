@@ -37,7 +37,7 @@ A connection counts in a group from `JoinGroup` until it disconnects. A connecti
 
 ## Unknown groups
 
-When `JoinGroup` or a command names a group nothing is registered for, the caller sees what it always has: `JoinGroup` still adds the connection to the SignalR group and sends no state, commands are dropped, `SetTopBoxHub.GetState` returns `null`, and no call fails. The hub also reports it:
+When `JoinGroup` or a command names a group nothing is registered for, the caller sees what it always has: `JoinGroup` still adds the connection to the SignalR group and sends no state until the manager registers, when `<X>UiSignalR` sends the group its starting state, commands are dropped, `SetTopBoxHub.GetState` returns `null`, and no call fails. The hub also reports it:
 
 - It is logged at Warning with the method, the connection id, the hub, the group and the registered groups. `SetTopBoxHub` also keeps its own "{Method} ignored: no set-top box registered for group {Group}" warning.
 - While the asking connection is open, the hub raises an ongoing Major issue under the key `unknown-group:<group>`: "{Method} from connection {id} asked for group '{group}', which has nothing registered. Registered groups: {groups}". The registry carries it to health pages and the management interface's Issues page. It resolves when every open connection that asked for the group has closed, or when the group is registered. A request from a connection that has already closed is logged and recorded but raises no issue.

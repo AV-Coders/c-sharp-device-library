@@ -27,6 +27,30 @@ public class DestinationUiSignalRTest
         _hubContext.Setup(h => h.Clients).Returns(_hubClients.Object);
 
         _ui = new DestinationUiSignalR(_destination, _hubContext.Object);
+        _groupClient.Invocations.Clear();
+        _hubClients.Invocations.Clear();
+    }
+
+    [Fact]
+    public async Task ConnectionJoinedBeforeRegistration_ReceivesTheSnapshotWhenTheManagerRegisters()
+    {
+        var groupName = $"ui-dst-late-{Guid.NewGuid()}";
+        var destination = new DestinationManager(
+            groupName, "display-2", "tv", _sourceManager,
+            defaultSource: "laptop", offSource: "None");
+        destination.RouteSource("wireless");
+        var groupClient = new Mock<IDestinationHub>();
+        _hubClients.Setup(c => c.Group(groupName)).Returns(groupClient.Object);
+        var harness = DestinationHubTestHarness.CreateHub();
+        await harness.Hub.JoinGroup(groupName);
+
+        _ = new DestinationUiSignalR(destination, _hubContext.Object);
+
+        harness.GroupsMock.Verify(g => g.AddToGroupAsync(
+            It.IsAny<string>(), groupName, It.IsAny<CancellationToken>()), Times.Once);
+        harness.CallerMock.VerifyNoOtherCalls();
+        groupClient.Verify(c => c.OnDestinationChanged(destination.Snapshot), Times.Once);
+        groupClient.VerifyNoOtherCalls();
     }
 
     [Fact]

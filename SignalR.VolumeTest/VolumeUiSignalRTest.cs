@@ -22,6 +22,28 @@ public class VolumeUiSignalRTest
         _hubContext.Setup(h => h.Clients).Returns(_hubClients.Object);
 
         _ui = new VolumeUiSignalR(_manager, _hubContext.Object);
+        _groupClient.Invocations.Clear();
+        _hubClients.Invocations.Clear();
+    }
+
+    [Fact]
+    public async Task ConnectionJoinedBeforeRegistration_ReceivesTheSnapshotWhenTheManagerRegisters()
+    {
+        var groupName = $"ui-vol-late-{Guid.NewGuid()}";
+        var manager = new VolumeManager(groupName, [_speaker, _mic]);
+        var groupClient = new Mock<IVolumeHub>();
+        _hubClients.Setup(c => c.Group(groupName)).Returns(groupClient.Object);
+        var harness = VolumeHubTestHarness.CreateHub();
+        await harness.Hub.JoinGroup(groupName);
+
+        _ = new VolumeUiSignalR(manager, _hubContext.Object);
+
+        harness.GroupsMock.Verify(g => g.AddToGroupAsync(
+            It.IsAny<string>(), groupName, It.IsAny<CancellationToken>()), Times.Once);
+        harness.CallerMock.VerifyNoOtherCalls();
+        groupClient.Verify(c => c.OnVolumeControlsChanged(
+            It.Is<IReadOnlyList<VolumeControl>>(controls => controls.SequenceEqual(new VolumeControl[] { _speaker, _mic }))), Times.Once);
+        groupClient.VerifyNoOtherCalls();
     }
 
     [Fact]

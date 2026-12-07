@@ -21,6 +21,22 @@ public class DisplayUiSignalR : DeviceBase
         _displayManager.OnSupportedInputsChanged += OnSupportedInputsChanged;
         _displayManager.OnVolumeChanged += OnVolumeChanged;
         _displayManager.OnAudioMuteChanged += OnAudioMuteChanged;
+        SendTheStartingState();
+    }
+
+    private async void SendTheStartingState()
+    {
+        using (PushProperties("SendTheStartingState"))
+        {
+            try
+            {
+                await DisplayHub.SendSnapshot(_hubContext.Clients.Group(Name), _displayManager);
+            }
+            catch (Exception e)
+            {
+                LogException(e, "Sending the starting state to the group failed");
+            }
+        }
     }
 
     private async void OnDisplayPowerStateChanged(PowerState state) =>
