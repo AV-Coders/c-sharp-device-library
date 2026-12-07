@@ -18,7 +18,7 @@ The `AVCoders.SignalR.*` hub packages depend on it, so a program that uses one o
 
 ## Reading connections
 
-Every library hub exposes its tracker as a static `Connections`: `SourceHub.Connections`, `VolumeHub.Connections`, `RoomHub.Connections`, `DestinationHub.Connections`, `DisplayHub.Connections`, `CameraHub.Connections` and `SetTopBoxHub.Connections`.
+Every library hub exposes its tracker as a static `Connections`: `SourceHub.Connections`, `VolumeHub.Connections`, `RoomHub.Connections`, `DestinationHub.Connections`, `DisplayHub.Connections`, `CameraHub.Connections`, `MotorHub.Connections` and `SetTopBoxHub.Connections`.
 
 ```csharp
 var openPages = RoomHub.Connections.Count("L1-01");
