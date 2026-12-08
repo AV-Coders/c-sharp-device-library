@@ -114,6 +114,8 @@ public class BiampTtp : Dsp
     private const string ErrorReplyPrefix = "-";
     private const string PlainReplyPrefix = "+OK";
     private const string ReplyValueGroup = "value";
+    private const string RangeMinGroup = "min";
+    private const string RangeMaxGroup = "max";
     private const char TtpStringQuote = '"';
     private const string EmptyTtpString = "\"\"";
     private const string DeviceInstanceTag = "DEVICE";
@@ -123,6 +125,7 @@ public class BiampTtp : Dsp
     private static readonly Query NetworkStatusQuery = new(DeviceInstanceTag, BiampQuery.NetworkStatus, $"{NetworkStatusCommand}\n");
     private static readonly Query AliasesQuery = new("SESSION", BiampQuery.Aliases, $"{AliasesCommand}\n");
     private static readonly Regex QueryReplyParser = new($"^\\+OK \"\\w+\":(?<{ReplyValueGroup}>.*)$", RegexOptions.None, TimeSpan.FromMilliseconds(200));
+    private static readonly Regex LevelRangeErrorParser = new($"attr:level min:(?<{RangeMinGroup}>-?\\d+(?:\\.\\d+)?) max:(?<{RangeMaxGroup}>-?\\d+(?:\\.\\d+)?)", RegexOptions.None, TimeSpan.FromMilliseconds(200));
     private static readonly TimeSpan InterruptedReplyTimeout = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan DisconnectedPollWait = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan UnansweredQueryWait = TimeSpan.FromSeconds(1);
@@ -212,11 +215,11 @@ public class BiampTtp : Dsp
         }
     }
 
-    private void SendNonPollCommand(string command, ControlCommand control)
+    private void SendNonPollCommand(string command, ControlCommand control, BiampGain? gain = null)
     {
         lock (_outstandingCommandsLock)
         {
-            var outstanding = new OutstandingCommand(command, control, Trigger.Id, ++_sendOrder);
+            var outstanding = new OutstandingCommand(command, control, Trigger.Id, ++_sendOrder, gain);
             InterruptTheCurrentQuery(outstanding);
             _outstandingCommands.Enqueue(outstanding);
             CommunicationClient.Send(command);
@@ -682,7 +685,28 @@ public class BiampTtp : Dsp
                 LogVerbose("The subscription {Command} is still in place: {Reply}", command.Command.Trim(), line);
             else
                 ReportReadRejected(command.TriggerId, command.Command.Trim(), line);
+
+            if (command.Gain is { } gain)
+                TakeTheRangeFromTheError(gain, line);
         }
+    }
+
+    private void TakeTheRangeFromTheError(BiampGain gain, string line)
+    {
+        var range = LevelRangeErrorParser.Match(line);
+        if (!range.Success)
+            return;
+        double min = double.Parse(range.Groups[RangeMinGroup].Value);
+        double max = double.Parse(range.Groups[RangeMaxGroup].Value);
+        if (min == gain.MinGain && max == gain.MaxGain)
+            return;
+        LogInformation("The Tesira gives {ControlName} {ControlIndex} the range {Min} to {Max} dB, using it from now on",
+            gain.ControlName, gain.ControlIndex, min, max);
+        double db = gain.PercentageToDb(gain.Volume);
+        gain.SetMinGain(min);
+        gain.SetMaxGain(max);
+        gain.SetVolumeFromDb(db);
+        _pendingQueries.Enqueue(LevelQuery(gain.ControlName, gain.ControlIndex) with { TriggerId = Trigger.Id });
     }
 
     private void HandleErrorReply(string line)
@@ -1076,7 +1100,7 @@ public class BiampTtp : Dsp
         public bool Missed { get; set; }
     }
 
-    private sealed record OutstandingCommand(string Command, ControlCommand? Control, string? TriggerId, long Order);
+    private sealed record OutstandingCommand(string Command, ControlCommand? Control, string? TriggerId, long Order, BiampGain? Gain = null);
 
     private void DropValueWithNoCurrentQuery(string value)
     {
@@ -1107,6 +1131,9 @@ public class BiampTtp : Dsp
 
     private static string MuteKey(string controlName, int controlIndex) => $"AvCodersMute-{controlName}-{controlIndex}";
 
+    private static Query LevelQuery(string controlName, int controlIndex) =>
+        new(LevelKey(controlName, controlIndex), BiampQuery.Level, $"{controlName} get level {controlIndex}\n");
+
     public void AddControl(VolumeLevelHandler volumeLevelHandler, string controlName, int controlIndex)
     {
         using (PushProperties("AddControl"))
@@ -1132,12 +1159,12 @@ public class BiampTtp : Dsp
                 {
                     _moduleQueries.Add(new Query(arrayIndex, BiampQuery.MaxGain, $"{controlName} get maxLevel {controlIndex}\n"));
                     _moduleQueries.Add(new Query(arrayIndex, BiampQuery.MinGain, $"{controlName} get minLevel {controlIndex}\n"));
-                    _moduleQueries.Add(new Query(arrayIndex, BiampQuery.Level, $"{controlName} get level {controlIndex}\n"));
+                    _moduleQueries.Add(LevelQuery(controlName, controlIndex));
                 }
 
                 _pendingQueries.Enqueue(new Query(arrayIndex, BiampQuery.MaxGain, $"{controlName} get maxLevel {controlIndex}\n") { TriggerId = Trigger.Id });
                 _pendingQueries.Enqueue(new Query(arrayIndex, BiampQuery.MinGain, $"{controlName} get minLevel {controlIndex}\n") { TriggerId = Trigger.Id });
-                _pendingQueries.Enqueue(new Query(arrayIndex, BiampQuery.Level, $"{controlName} get level {controlIndex}\n") { TriggerId = Trigger.Id });
+                _pendingQueries.Enqueue(LevelQuery(controlName, controlIndex) with { TriggerId = Trigger.Id });
 
                 var levelSubscription = $"{controlName} subscribe level {controlIndex} {arrayIndex}\n";
                 lock (_deviceSubscriptionsLock)
@@ -1241,7 +1268,7 @@ public class BiampTtp : Dsp
             return;
         }
         SendNonPollCommand($"{controlName} set level {controlIndex} {gain.PercentageToDb(percentage)}\n",
-            new ControlCommand(SetAction, $"{LevelControlType} {controlName} {controlIndex}"));
+            new ControlCommand(SetAction, $"{LevelControlType} {controlName} {controlIndex}"), gain);
     }
 
     public void LevelUp(string controlName, int index, int amount)

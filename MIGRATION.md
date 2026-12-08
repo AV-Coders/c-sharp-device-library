@@ -1,3 +1,94 @@
+# Migrating to the release where ScreenTechnicsConnect reads the module's replies
+
+The Screen Technics IP Connect protocol document (§14, §16) says to connect, send the command
+and immediately disconnect. `ScreenTechnicsConnect` still connects for each command, and
+disconnects `moveSeconds` after the last one. It now reads the module's replies, and its
+`DeviceSendsResponses` is true.
+
+In 2026.12.3 it showed `SendOnly` while connected and `NotAttempted` between moves. Before that,
+it showed `Okay` as each command was sent.
+
+## Its communication state
+
+- The module acknowledges a command with the command number plus 100, followed by two fields
+  this driver doesn't read; what they mean is unverified. `33 1` is acknowledged with
+  `  133,    1,    1`. The driver tracks each command it sends with a `SentCommandTracker`. An
+  acknowledgement of one of them within `ScreenTechnicsConnect.ReplyTimeout` (5 s) of the send
+  sets `Okay`. Other replies change nothing, including the `9999` status change. A reply split
+  across reads is read once its line ends.
+- It shows `Unknown` from startup until the first acknowledgement.
+- The driver's own disconnect after a move, and its next connect, leave the state as it was, so
+  `Okay` stays `Okay` between moves.
+- A connect that fails shows `NotConnected` for the rest of that move. A command still waiting
+  for the connection when its move ends is dropped, not sent on a later connection. The driver
+  then sets `Error` and raises the Critical `communication` issue
+  "The command 33 1 was not sent. `<reason>`". The reason is the client's `ConnectionReason`
+  description, or "The connection to `<host>`:`<port>` never came up" when the client has
+  none. A failed connect on a later move keeps the `Error`. The next acknowledgement sets
+  `Okay` and resolves the issue.
+- A command with no acknowledgement within 5 s is a missed reply. It's written onto its press's
+  audit entry as a `NoReply` outcome, "No reply to 33 1 within 5 s". The 3rd missed reply in a
+  row, across moves, sets `NotResponding` and raises the Critical `communication` issue "No
+  reply to the last 3 commands". The next acknowledgement sets `Okay` and resolves it.
+
+## Counting missed replies
+
+`DeviceBase` has a new protected `ReplyMissed()`, for a driver that times out each command's
+reply instead of polling. A driver calls it once for each command whose reply didn't come. It
+uses the same count as `PollSent()` and counts nothing in the same cases: while the device is
+`NotConnected`, `NotAttempted` or `Error`, or while `DeviceSendsResponses` is false. The 3rd
+call in a row (`MaxSilentPolls`) sets `NotResponding` and raises the Critical `communication`
+issue "No reply to the last 3 commands". A reply that sets `Okay` starts the count again.
+
+`PollSent()` is unchanged. It sets `NotResponding` on the poll sent after 3 unanswered ones,
+with "No reply to the last 3 polls".
+
+## A driver that disconnects between commands
+
+`DeviceBase` has a new protected `DisconnectsBetweenCommands`. A driver that connects for each
+command and disconnects afterwards sets it true in its constructor, before its first
+`Disconnect()`. Setting it true turns `NotConnected` or `NotAttempted` into `Unknown`. While
+it's true, `FollowConnectionState` maps the client's state like this:
+
+- Disconnected on request, and Connecting: the state and the count of unanswered polls or
+  missed replies don't change.
+- Disconnected or Error, not on request (a failed connect): `NotConnected`, and the count
+  starts again, as for other drivers. `NotResponding` and `Error` stay.
+- Connected: as for other drivers.
+
+The client's `connection` issue escalates only after `ConnectionIssueThreshold` (2 minutes by
+default) of failures, and each disconnect on request clears them. A driver like this reports a
+command it couldn't send with `ReportCommunicationError(reason)`.
+
+Drivers that leave it false are unchanged.
+
+# Migrating to the release where BiampTtp takes a level's range from a rejected set
+
+When the Tesira rejects a `set level` because the value is outside the level's range, its `-ERR`
+gives the range: `-ERR INVALID_PARAMETER Value out of range: attr:level min:-15 max:-7 val:-5.76`.
+This error form isn't in Biamp's Tesira Text Protocol manual; it's what firmware 5.2.0.8 answers
+and what a live unit (firmware unknown) answered.
+
+`BiampTtp` now sets that level's range from the `min` and `max` in it, through `SetMinGain` and
+`SetMaxGain` as a `get minLevel` or `get maxLevel` reply does, and logs it at Information. The
+reported level is converted into the new range at once: the dB its old percentage stood for is
+reported as a percentage of the new range. A `get level` follows, and its reply replaces that.
+Later `SetLevel`, `LevelUp` and `LevelDown` calls on that level use the new range. `LevelUp` and
+`LevelDown` step from the converted level until the `get level` reply or a publish replaces it.
+An error giving the range the level already has changes no range, and the range isn't logged or
+the level read again.
+
+Before, a level's range changed only when `get minLevel` and `get maxLevel` were answered, when a
+level was added, on connect and on each `Reinitialise`.
+
+- The rejected set isn't sent again. Its `rejected-command:set level <tag> <index>` issue and
+  audit outcome are as before, and the `+OK` to a later set of that level resolves the issue.
+- Other levels' ranges don't change.
+- A `-ERR` without `attr:level min:… max:…`, or to a command other than a level set, is handled as
+  before.
+- The next `Reinitialise` reads `get minLevel` and `get maxLevel` again, and their replies replace
+  the range.
+
 # Migrating to the release where CommunicationState gained Degraded
 
 `CommunicationState` has one new value, appended after `SendOnly`:
@@ -672,8 +763,8 @@ Only drivers that can work without replies let it be set. `CameraBase` keeps its
 so `new AverVisca(client, "Cam", presets) { DeviceSendsResponses = false }` still compiles.
 `CecDisplay`, `CecAudioSystem` and `AppleTvCec` set it false and don't poll when `pollTime` is 0
 or less; `CecDisplay` used to start its poll worker with it anyway. `MotoluxBlindTransmitter`,
-`ScreenTechnicsConnect`, `NovaStarH5`, `SonyRest`, `SonySerialControl`, `LumensCL510` and
-`LumensCL511` are always false. Setting it true on a Lumens camera logs a warning and leaves the
+`NovaStarH5`, `SonyRest`, `SonySerialControl`, `LumensCL510` and `LumensCL511` are always
+false. Setting it true on a Lumens camera logs a warning and leaves the
 communication state as it is.
 
 ## CecAudioSystem extends DeviceBase

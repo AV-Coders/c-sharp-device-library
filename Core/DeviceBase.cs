@@ -33,6 +33,7 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
     private int _unansweredPolls;
     private bool _reconnectingAfterSilence;
     private bool _deviceSendsResponses = true;
+    private bool _disconnectsBetweenCommands;
     private readonly Dictionary<string, IssueSeverity> _rejectionSeverities = new();
     private readonly Dictionary<ControlCommand, string> _rejectedCommands = new();
 
@@ -174,6 +175,21 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
         }
     }
 
+    protected bool DisconnectsBetweenCommands
+    {
+        get => _disconnectsBetweenCommands;
+        set
+        {
+            lock (_stateLock)
+            {
+                _disconnectsBetweenCommands = value;
+                if (value && _communicationState is CommunicationState.NotConnected or CommunicationState.NotAttempted)
+                    ApplyCommunicationState(CommunicationState.Unknown, CommunicationIssueKey, DefaultCommunicationError);
+            }
+            NotifyStateChanges();
+        }
+    }
+
     protected void PollSent()
     {
         lock (_stateLock)
@@ -183,6 +199,19 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
             if (_unansweredPolls++ < MaxSilentPolls)
                 return;
             ApplyCommunicationState(CommunicationState.NotResponding, CommunicationIssueKey, $"No reply to the last {MaxSilentPolls} polls");
+        }
+        NotifyStateChanges();
+    }
+
+    protected void ReplyMissed()
+    {
+        lock (_stateLock)
+        {
+            if (!_deviceSendsResponses || _communicationState is CommunicationState.NotConnected or CommunicationState.NotAttempted or CommunicationState.Error)
+                return;
+            if (++_unansweredPolls < MaxSilentPolls)
+                return;
+            ApplyCommunicationState(CommunicationState.NotResponding, CommunicationIssueKey, $"No reply to the last {MaxSilentPolls} commands");
         }
         NotifyStateChanges();
     }
@@ -328,6 +357,8 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
         {
             lock (_stateLock)
             {
+                if (IsPlannedConnectionChange(connectionState))
+                    return;
                 switch (connectionState)
                 {
                     case ConnectionState.Connected:
@@ -348,6 +379,10 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
         }
     }
 
+    private bool IsPlannedConnectionChange(ConnectionState connectionState) =>
+        _disconnectsBetweenCommands
+        && (CommunicationClient.DesiredConnectionState == ConnectionState.Disconnected || connectionState == ConnectionState.Connecting);
+
     private CommunicationState? FollowedState(ConnectionState connectionState)
     {
         if (CommunicationClient.DesiredConnectionState == ConnectionState.Disconnected)
@@ -357,6 +392,7 @@ public abstract class DeviceBase : LogBase, IDevice, ICommunicationDevice
             ConnectionState.Connected when !_deviceSendsResponses => CommunicationState.SendOnly,
             ConnectionState.Connected when _communicationState is CommunicationState.NotConnected or CommunicationState.NotAttempted or CommunicationState.SendOnly
                 => CommunicationState.Unknown,
+            ConnectionState.Disconnected or ConnectionState.Error when _disconnectsBetweenCommands && _communicationState == CommunicationState.Error => null,
             ConnectionState.Disconnected or ConnectionState.Connecting or ConnectionState.Error
                 when !_deviceSendsResponses || _communicationState != CommunicationState.NotResponding => CommunicationState.NotConnected,
             _ => null

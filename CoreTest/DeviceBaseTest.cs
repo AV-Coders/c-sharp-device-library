@@ -42,9 +42,13 @@ public class DeviceBaseTest
 
         public void Poll() => PollSent();
 
+        public void MissAReply() => ReplyMissed();
+
         public void ReconnectSilent(IpComms client) => ReconnectAfterSilence(client);
 
         public void SetSendsResponses(bool sendsResponses) => DeviceSendsResponses = sendsResponses;
+
+        public void DisconnectBetweenCommands() => DisconnectsBetweenCommands = true;
 
         public override void PowerOn() => PowerOnCalls++;
 
@@ -60,6 +64,12 @@ public class DeviceBaseTest
         public void Drop() => ConnectionState = ConnectionState.Disconnected;
 
         public void Establish() => ConnectionState = ConnectionState.Connected;
+
+        public void Connect()
+        {
+            DesiredConnectionState = ConnectionState.Connected;
+            ConnectionState = ConnectionState.Connecting;
+        }
 
         public void Disconnect()
         {
@@ -139,6 +149,63 @@ public class DeviceBaseTest
         device.SetCommunicationState(CommunicationState.Okay);
 
         Assert.Equal(CommunicationState.Okay, device.CommunicationState);
+        Assert.Empty(device.GetOngoingIssues());
+    }
+
+    [Fact]
+    public void ThreeMissedReplies_ReportNotRespondingWithTheCriticalIssueOnTheThird_UntilTheNextReply()
+    {
+        var client = new TestClient();
+        client.Establish();
+        var device = new TestDevice("Test Device", client);
+
+        for (var i = 1; i < DeviceBase.MaxSilentPolls; i++)
+            device.MissAReply();
+        Assert.Equal(CommunicationState.Unknown, device.CommunicationState);
+        device.MissAReply();
+
+        Assert.Equal(CommunicationState.NotResponding, device.CommunicationState);
+        var issue = Assert.Single(device.GetOngoingIssues());
+        Assert.Equal(("communication", IssueSeverity.Critical, "No reply to the last 3 commands"), (issue.Key, issue.Severity, issue.Message));
+
+        device.SetCommunicationState(CommunicationState.Okay);
+
+        Assert.Equal(CommunicationState.Okay, device.CommunicationState);
+        Assert.Empty(device.GetOngoingIssues());
+    }
+
+    [Fact]
+    public void AReplyBetweenMissedReplies_StartsTheCountAgain()
+    {
+        var client = new TestClient();
+        client.Establish();
+        var device = new TestDevice("Test Device", client);
+
+        for (var i = 1; i < DeviceBase.MaxSilentPolls; i++)
+            device.MissAReply();
+        device.SetCommunicationState(CommunicationState.Okay);
+        for (var i = 1; i < DeviceBase.MaxSilentPolls; i++)
+            device.MissAReply();
+
+        Assert.Equal(CommunicationState.Okay, device.CommunicationState);
+    }
+
+    [Fact]
+    public void MissedRepliesWhileNotConnectedOrSendOnly_AreNotCounted()
+    {
+        var client = new TestClient();
+        var device = new TestDevice("Test Device", client);
+        client.Drop();
+        for (var i = 0; i < DeviceBase.MaxSilentPolls; i++)
+            device.MissAReply();
+        Assert.Equal(CommunicationState.NotConnected, device.CommunicationState);
+
+        client.Establish();
+        device.SetSendsResponses(false);
+        for (var i = 0; i < DeviceBase.MaxSilentPolls; i++)
+            device.MissAReply();
+
+        Assert.Equal(CommunicationState.SendOnly, device.CommunicationState);
         Assert.Empty(device.GetOngoingIssues());
     }
 
@@ -344,6 +411,112 @@ public class DeviceBaseTest
         device.SetSendsResponses(false);
 
         device.SetSendsResponses(true);
+
+        Assert.Equal(CommunicationState.Unknown, device.CommunicationState);
+    }
+
+    [Fact]
+    public void ADeviceThatDisconnectsBetweenCommands_KeepsOkayThroughItsOwnDisconnectAndConnect()
+    {
+        var client = new TestClient();
+        var device = new TestDevice("Test Device", client);
+        device.DisconnectBetweenCommands();
+        client.Connect();
+        client.Establish();
+        device.SetCommunicationState(CommunicationState.Okay);
+
+        client.Disconnect();
+        Assert.Equal(CommunicationState.Okay, device.CommunicationState);
+        client.Connect();
+        Assert.Equal(CommunicationState.Okay, device.CommunicationState);
+        client.Establish();
+
+        Assert.Equal(CommunicationState.Okay, device.CommunicationState);
+    }
+
+    [Fact]
+    public void ADeviceThatDisconnectsBetweenCommands_KeepsTheSilentCountThroughItsOwnDisconnectAndConnect()
+    {
+        var client = new TestClient();
+        var device = new TestDevice("Test Device", client);
+        device.DisconnectBetweenCommands();
+        client.Connect();
+        client.Establish();
+        for (var i = 0; i < DeviceBase.MaxSilentPolls; i++)
+            device.Poll();
+
+        client.Disconnect();
+        client.Connect();
+        client.Establish();
+        Assert.Equal(CommunicationState.Unknown, device.CommunicationState);
+        device.Poll();
+
+        Assert.Equal(CommunicationState.NotResponding, device.CommunicationState);
+        var issue = Assert.Single(device.GetOngoingIssues());
+        Assert.Equal(("communication", IssueSeverity.Critical), (issue.Key, issue.Severity));
+    }
+
+    [Fact]
+    public void ADeviceThatDisconnectsBetweenCommands_ShowsNotConnectedAfterAFailedConnect_AndStartsTheSilentCountAgain()
+    {
+        var client = new TestClient();
+        var device = new TestDevice("Test Device", client);
+        device.DisconnectBetweenCommands();
+        client.Connect();
+        client.Establish();
+        for (var i = 0; i < DeviceBase.MaxSilentPolls; i++)
+            device.Poll();
+
+        client.Drop();
+        Assert.Equal(CommunicationState.NotConnected, device.CommunicationState);
+        client.Establish();
+        device.Poll();
+
+        Assert.Equal(CommunicationState.Unknown, device.CommunicationState);
+    }
+
+    [Fact]
+    public void ADeviceThatDisconnectsBetweenCommands_KeepsAnErrorAndItsIssueThroughAFailedConnect_UntilTheNextReply()
+    {
+        var client = new TestClient();
+        var device = new TestDevice("Test Device", client);
+        device.DisconnectBetweenCommands();
+        device.Fail("The command was not sent");
+
+        client.Disconnect();
+        client.Connect();
+        client.Drop();
+        Assert.Equal(CommunicationState.Error, device.CommunicationState);
+        Assert.Single(device.GetOngoingIssues());
+        client.Establish();
+        Assert.Equal(CommunicationState.Error, device.CommunicationState);
+        device.SetCommunicationState(CommunicationState.Okay);
+
+        Assert.Equal(CommunicationState.Okay, device.CommunicationState);
+        Assert.Empty(device.GetOngoingIssues());
+    }
+
+    [Fact]
+    public void DisconnectingBetweenCommands_SetAfterARequestedDisconnect_ShowsUnknown()
+    {
+        var client = new TestClient();
+        var device = new TestDevice("Test Device", client);
+        client.Disconnect();
+
+        device.DisconnectBetweenCommands();
+
+        Assert.Equal(CommunicationState.Unknown, device.CommunicationState);
+    }
+
+    [Fact]
+    public void DisconnectingBetweenCommands_SetAfterAFailedConnect_ShowsUnknown()
+    {
+        var client = new TestClient();
+        client.Connect();
+        client.Drop();
+        var device = new TestDevice("Test Device", client);
+
+        device.DisconnectBetweenCommands();
 
         Assert.Equal(CommunicationState.Unknown, device.CommunicationState);
     }

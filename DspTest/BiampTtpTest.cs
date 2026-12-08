@@ -499,6 +499,115 @@ public class BiampTtpTest
         Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
     }
 
+    [Theory]
+    [InlineData(0, "Gain set level 1 -15\n")]
+    [InlineData(50, "Gain set level 1 -11\n")]
+    [InlineData(100, "Gain set level 1 -7\n")]
+    public void HandleResponse_GivenARangeErrorToASetLevel_SendsTheNextSetInThatRange(int percentage, string expectedCommand)
+    {
+        var (client, dsp) = CreateConnectedDsp();
+        dsp.AddControl(_volumeLevelHandler.Object, GainName);
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+        dsp.SetLevel(GainName, 95);
+        client.ResponseHandlers?.Invoke($"{TesiraReplies.LevelOutOfRange}\r\n");
+
+        dsp.SetLevel(GainName, percentage);
+
+        Assert.Equal(expectedCommand, client.Sent[^1]);
+    }
+
+    [Fact]
+    public void HandleResponse_GivenARangeErrorToASetLevel_LeavesOtherLevelsInTheirRange()
+    {
+        const string otherName = "Other";
+        var (client, dsp) = CreateConnectedDsp();
+        dsp.AddControl(_volumeLevelHandler.Object, GainName);
+        dsp.AddControl(_volumeLevelHandler.Object, otherName);
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+        dsp.SetLevel(GainName, 95);
+        client.ResponseHandlers?.Invoke($"{TesiraReplies.LevelOutOfRange}\r\n");
+
+        dsp.SetLevel(otherName, 50);
+
+        Assert.Equal($"{otherName} set level 1 -50\n", client.Sent[^1]);
+    }
+
+    [Fact]
+    public void HandleResponse_GivenAnErrorWithNoRangeToASetLevel_KeepsTheRange()
+    {
+        const string errorReply = "-ERR INVALID_PARAMETER";
+        var (client, dsp) = CreateConnectedDsp();
+        dsp.AddControl(_volumeLevelHandler.Object, GainName);
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+        dsp.SetLevel(GainName, 95);
+        client.ResponseHandlers?.Invoke($"{errorReply}\r\n");
+
+        dsp.SetLevel(GainName, 50);
+
+        Assert.Equal($"{GainName} set level 1 -50\n", client.Sent[^1]);
+    }
+
+    [Fact]
+    public void HandleResponse_GivenARangeErrorToASetLevel_RaisesTheRejectionUntilTheNextSetIsAccepted()
+    {
+        var (client, dsp) = CreateConnectedDsp();
+        dsp.AddControl(_volumeLevelHandler.Object, GainName);
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+        dsp.SetLevel(GainName, 95);
+        client.ResponseHandlers?.Invoke($"{TesiraReplies.LevelOutOfRange}\r\n");
+
+        var issue = Assert.Single(dsp.GetOngoingIssues());
+        Assert.Equal(($"rejected-command:set level {GainName} 1", IssueSeverity.Major), (issue.Key, issue.Severity));
+        Assert.Equal($"Test rejected set level {GainName} 1 with {TesiraReplies.LevelOutOfRange}", issue.Message);
+        Assert.Equal(CommunicationState.Degraded, dsp.CommunicationState);
+
+        dsp.SetLevel(GainName, 50);
+        client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+
+        Assert.Empty(dsp.GetOngoingIssues());
+        Assert.Equal(CommunicationState.Okay, dsp.CommunicationState);
+    }
+
+    [Fact]
+    public async Task HandleResponse_GivenARangeErrorToASetLevel_ReadsTheLevelInThatRange()
+    {
+        var (client, dsp) = CreatePollingDsp();
+        await dsp.PollNow();
+        client.ResponseHandlers?.Invoke(MaxLevelReply);
+        await dsp.PollNow();
+        client.ResponseHandlers?.Invoke(MinLevelReply);
+        await dsp.PollNow();
+        client.ResponseHandlers?.Invoke(LevelReply);
+        dsp.SetLevel(GainName, 95);
+        client.ResponseHandlers?.Invoke($"{TesiraReplies.LevelOutOfRange}\r\n");
+
+        await dsp.PollNow();
+        client.ResponseHandlers?.Invoke("+OK \"value\":-11.000000\r\n");
+
+        Assert.Equal($"{GainName} get level 1\n", client.Sent[^1]);
+        Assert.Equal(50, dsp.GetLevel(GainName));
+    }
+
+    [Fact]
+    public async Task LevelUp_AfterARangeErrorToALevelUp_StepsUpFromTheLevelInThatRange()
+    {
+        var (client, dsp) = CreatePollingDsp();
+        await dsp.PollNow();
+        client.ResponseHandlers?.Invoke("+OK \"value\":7.000000\r\n");
+        await dsp.PollNow();
+        client.ResponseHandlers?.Invoke("+OK \"value\":-15.000000\r\n");
+        await dsp.PollNow();
+        client.ResponseHandlers?.Invoke("+OK \"value\":-7.080000\r\n");
+        dsp.LevelUp(GainName);
+        client.ResponseHandlers?.Invoke($"{TesiraReplies.LevelOutOfRange}\r\n");
+
+        dsp.LevelUp(GainName);
+
+        Assert.Equal(99, dsp.GetLevel(GainName));
+        Assert.Equal($"{GainName} set level 1 -7\n", client.Sent[^1]);
+    }
+
     [Fact]
     public async Task HandleResponse_GivenASubscribesOkWhileACommandIsOutstanding_KeepsTheQuery()
     {
@@ -1491,6 +1600,37 @@ public class BiampTtpTest
         }
 
         [Fact]
+        public async Task RangeErrorToASetLevel_LogsAndReadsTheLevelUnderTheSetsTriggerId()
+        {
+            var levelQuery = $"{GainName} get level 1\n";
+            var (client, dsp) = await CreateDspWithItsLevelRead();
+            var setTrigger = Trigger.Start();
+            dsp.SetLevel(GainName, 95);
+
+            using (Trigger.Resume(ReplyingTcpClient.ReceiveTriggerId))
+                client.ResponseHandlers?.Invoke($"{TesiraReplies.LevelOutOfRange}\r\n");
+            await dsp.PollNow();
+
+            var log = Assert.Single(_logs.Logs, x => x.Message == $"The Tesira gives {GainName} 1 the range -15 to -7 dB, using it from now on");
+            Assert.Equal((LogLevel.Information, setTrigger), (log.Level, log.TriggerId));
+            Assert.Equal(levelQuery, client.Sent[^1]);
+            Assert.Equal(setTrigger, _logs.Logs.Last(x => x.Message == $"Polling for {levelQuery}").TriggerId);
+        }
+
+        [Fact]
+        public async Task RangeErrorsToABurstOfSets_LogTheRangeOnce()
+        {
+            var (client, dsp) = await CreateDspWithItsLevelRead();
+            dsp.SetLevel(GainName, 95);
+            dsp.SetLevel(GainName, 96);
+
+            client.ResponseHandlers?.Invoke($"{TesiraReplies.LevelOutOfRange}\r\n");
+            client.ResponseHandlers?.Invoke($"{TesiraReplies.LevelOutOfRange}\r\n");
+
+            Assert.Single(_logs.Logs, x => x.Message == $"The Tesira gives {GainName} 1 the range -15 to -7 dB, using it from now on");
+        }
+
+        [Fact]
         public void StringValues_AreNotSupported_AndSayWhy()
         {
             var client = new TestTcpClient();
@@ -1542,6 +1682,20 @@ public class BiampTtpTest
             client.SetConnectionState(ConnectionState.Disconnected);
             var dsp = Logged.Create(_logs, () => new TestableBiampTtp(client, _time));
             SetPrivateField<CommunicationClient>(client, "_connectionState", ConnectionState.Connected);
+            return (client, dsp);
+        }
+
+        private async Task<(TestTcpClient Client, TestableBiampTtp Dsp)> CreateDspWithItsLevelRead()
+        {
+            var (client, dsp) = CreateConnectedDsp();
+            dsp.AddControl(_volumeLevelHandler.Object, GainName);
+            client.ResponseHandlers?.Invoke(TesiraReplies.Ok);
+            await dsp.PollNow();
+            client.ResponseHandlers?.Invoke(MaxLevelReply);
+            await dsp.PollNow();
+            client.ResponseHandlers?.Invoke(MinLevelReply);
+            await dsp.PollNow();
+            client.ResponseHandlers?.Invoke(LevelReply);
             return (client, dsp);
         }
     }

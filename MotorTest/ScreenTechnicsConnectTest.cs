@@ -8,6 +8,9 @@ namespace AVCoders.Motor.Tests;
 public class ScreenTechnicsConnectTest
 {
     private const int MoveSeconds = 2;
+    private const string LowerReply = "  133,    1,    1\r\n9999\r\n";
+    private const string RaiseReply = "  130,    1,    1\r\n9999\r\n";
+    private const string StatusChange = "9999\r\n";
     private static readonly TimeSpan ConnectedSettleTime = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan ReversePause = TimeSpan.FromSeconds(1);
     private static readonly Actor Presser = new(ActorKind.Panel, "192.0.2.40", "ScreenTechnicsConnectTest", "LECTERN-PANEL", "connection-1");
@@ -39,6 +42,45 @@ public class ScreenTechnicsConnectTest
     private void ConnectionStateIs(ConnectionState state) =>
         typeof(CommunicationClient).GetProperty(nameof(CommunicationClient.ConnectionState))!
             .SetValue(_mockClient.Object, state);
+
+    private void DesiredConnectionStateIs(ConnectionState state) =>
+        typeof(CommunicationClient).GetProperty(nameof(CommunicationClient.DesiredConnectionState))!
+            .SetValue(_mockClient.Object, state);
+
+    private void ConnectionReasonIs(ConnectionReason reason) =>
+        typeof(CommunicationClient).GetProperty(nameof(CommunicationClient.ConnectionReason))!
+            .SetValue(_mockClient.Object, reason);
+
+    private ScreenTechnicsConnect AScreenOnAClientThatFollowsItsRequests()
+    {
+        _mockClient.Setup(x => x.Connect()).Callback(() =>
+        {
+            DesiredConnectionStateIs(ConnectionState.Connected);
+            ConnectionStateIs(ConnectionState.Connecting);
+        });
+        _mockClient.Setup(x => x.Disconnect()).Callback(() =>
+        {
+            DesiredConnectionStateIs(ConnectionState.Disconnected);
+            ConnectionStateIs(ConnectionState.Disconnecting);
+            ConnectionStateIs(ConnectionState.Disconnected);
+        });
+        return new ScreenTechnicsConnect("Projector Screen", _mockClient.Object, RelayAction.Lower, 1, MoveSeconds, _time);
+    }
+
+    private async Task ConnectsAndSendsTheQueuedCommand()
+    {
+        var sends = Sends();
+        await Task.Run(() => ConnectionStateIs(ConnectionState.Connected));
+        await Wait.UntilAsync(_time, ConnectedSettleTime, () => Sends() > sends, "The queued command was never sent after connecting");
+    }
+
+    private Task DisconnectsAfterTheMove() =>
+        Wait.UntilAsync(_time, TimeSpan.FromSeconds(MoveSeconds), () => _mockClient.Object.DesiredConnectionState == ConnectionState.Disconnected,
+            "The client was never disconnected after the move");
+
+    private void Replies(string reply) => _mockClient.Object.ResponseHandlers?.Invoke(reply);
+
+    private Task TheReplyTimesOut() => Task.Run(() => _time.Advance(ScreenTechnicsConnect.ReplyTimeout));
 
     [Fact]
     public async Task Raise_SendsTheCommand()
@@ -169,13 +211,192 @@ public class ScreenTechnicsConnectTest
     }
 
     [Fact]
-    public async Task QueuedCommand_SentOnConnection_ShowsSendOnly()
+    public void Startup_ShowsUnknown()
     {
-        _motor.Raise();
+        var screen = AScreenOnAClientThatFollowsItsRequests();
 
-        await Connect();
+        Assert.Equal(CommunicationState.Unknown, screen.CommunicationState);
+    }
 
-        Assert.Equal(CommunicationState.SendOnly, _motor.CommunicationState);
+    [Fact]
+    public void Startup_OnAClientThatHasAlreadyFailedToConnect_ShowsUnknown()
+    {
+        DesiredConnectionStateIs(ConnectionState.Connected);
+        ConnectionStateIs(ConnectionState.Disconnected);
+
+        var screen = AScreenOnAClientThatFollowsItsRequests();
+
+        Assert.Equal(CommunicationState.Unknown, screen.CommunicationState);
+    }
+
+    [Fact]
+    public async Task QueuedCommand_SentOnConnection_ShowsUnknownUntilAReply()
+    {
+        var screen = AScreenOnAClientThatFollowsItsRequests();
+        screen.Lower();
+        await ConnectsAndSendsTheQueuedCommand();
+        Assert.Equal(CommunicationState.Unknown, screen.CommunicationState);
+
+        Replies(LowerReply);
+
+        Assert.Equal(CommunicationState.Okay, screen.CommunicationState);
+    }
+
+    [Fact]
+    public async Task AReplyToAnotherCommand_LeavesTheState()
+    {
+        var screen = AScreenOnAClientThatFollowsItsRequests();
+        screen.Lower();
+        await ConnectsAndSendsTheQueuedCommand();
+
+        Replies(RaiseReply);
+
+        Assert.Equal(CommunicationState.Unknown, screen.CommunicationState);
+    }
+
+    [Fact]
+    public async Task AStatusChangeAlone_LeavesTheState()
+    {
+        var screen = AScreenOnAClientThatFollowsItsRequests();
+        screen.Lower();
+        await ConnectsAndSendsTheQueuedCommand();
+
+        Replies(StatusChange);
+
+        Assert.Equal(CommunicationState.Unknown, screen.CommunicationState);
+    }
+
+    [Fact]
+    public async Task Okay_IsKeptThroughThePlannedDisconnectAndTheNextConnect()
+    {
+        var screen = AScreenOnAClientThatFollowsItsRequests();
+        screen.Lower();
+        await ConnectsAndSendsTheQueuedCommand();
+        Replies(LowerReply);
+
+        await DisconnectsAfterTheMove();
+        Assert.Equal(CommunicationState.Okay, screen.CommunicationState);
+        screen.Raise();
+        Assert.Equal(ConnectionState.Connecting, _mockClient.Object.ConnectionState);
+        Assert.Equal(CommunicationState.Okay, screen.CommunicationState);
+        await ConnectsAndSendsTheQueuedCommand();
+
+        Assert.Equal(CommunicationState.Okay, screen.CommunicationState);
+        Assert.Equal(["33 1\r", "30 1\r"], Sent());
+    }
+
+    [Fact]
+    public async Task AConnectionThatNeverComesUp_ShowsErrorWithACriticalIssueFromThePlannedDisconnect_UntilTheNextReply()
+    {
+        var screen = AScreenOnAClientThatFollowsItsRequests();
+        screen.Lower();
+        ConnectionReasonIs(new ConnectionReason(ConnectionReasonCategory.TimedOut, "The connection to host:3001 timed out", null, _time.GetUtcNow()));
+        ConnectionStateIs(ConnectionState.Disconnected);
+        Assert.Equal(CommunicationState.NotConnected, screen.CommunicationState);
+
+        await DisconnectsAfterTheMove();
+
+        Assert.Equal(CommunicationState.Error, screen.CommunicationState);
+        var issue = Assert.Single(screen.GetOngoingIssues());
+        Assert.Equal(("communication", IssueSeverity.Critical, "The command 33 1 was not sent. The connection to host:3001 timed out"),
+            (issue.Key, issue.Severity, issue.Message));
+
+        screen.Raise();
+        await ConnectsAndSendsTheQueuedCommand();
+        Assert.Equal(CommunicationState.Error, screen.CommunicationState);
+        Replies(RaiseReply);
+
+        Assert.Equal(CommunicationState.Okay, screen.CommunicationState);
+        Assert.Empty(screen.GetOngoingIssues());
+        Assert.Equal(["30 1\r"], Sent());
+    }
+
+    [Fact]
+    public async Task AnotherFailedConnect_KeepsTheErrorAndUpdatesItsIssueAtThePlannedDisconnect()
+    {
+        var screen = AScreenOnAClientThatFollowsItsRequests();
+        screen.Lower();
+        ConnectionStateIs(ConnectionState.Disconnected);
+        await DisconnectsAfterTheMove();
+
+        screen.Raise();
+        ConnectionStateIs(ConnectionState.Disconnected);
+        Assert.Equal(CommunicationState.Error, screen.CommunicationState);
+        await DisconnectsAfterTheMove();
+
+        Assert.Equal(CommunicationState.Error, screen.CommunicationState);
+        var issue = Assert.Single(screen.GetOngoingIssues());
+        Assert.Equal("The command 30 1 was not sent. The connection to host:3001 never came up", issue.Message);
+    }
+
+    [Fact]
+    public async Task ThreeUnansweredCommands_ShowNotRespondingWhenTheThirdReplyTimesOut()
+    {
+        var screen = AScreenOnAClientThatFollowsItsRequests();
+        for (var i = 1; i < DeviceBase.MaxSilentPolls; i++)
+        {
+            screen.Stop();
+            await ConnectsAndSendsTheQueuedCommand();
+            await TheReplyTimesOut();
+            await DisconnectsAfterTheMove();
+        }
+        screen.Stop();
+        await ConnectsAndSendsTheQueuedCommand();
+        Assert.Equal(CommunicationState.Unknown, screen.CommunicationState);
+
+        await TheReplyTimesOut();
+
+        Assert.Equal(CommunicationState.NotResponding, screen.CommunicationState);
+        var issue = Assert.Single(screen.GetOngoingIssues());
+        Assert.Equal(("communication", IssueSeverity.Critical, "No reply to the last 3 commands"), (issue.Key, issue.Severity, issue.Message));
+    }
+
+    [Fact]
+    public async Task AReplyThatTimesOut_IsWrittenOntoTheAuditEntryOfThePressThatSentIt()
+    {
+        var target = $"Projector Screen-{Guid.NewGuid()}";
+        var screen = AScreenOnAClientThatFollowsItsRequests();
+        Trigger.Start();
+        Audit.Record(target, "Lower");
+        screen.Lower();
+        Trigger.Start();
+        await ConnectsAndSendsTheQueuedCommand();
+
+        await TheReplyTimesOut();
+
+        var outcome = Assert.Single(Assert.Single(Audit.GetEntries(), entry => entry.Target == target).Outcomes);
+        Assert.Equal((AuditOutcomeKind.NoReply, "Projector Screen", "No reply to 33 1 within 5 s"), (outcome.Kind, outcome.Source, outcome.Detail));
+    }
+
+    [Fact]
+    public async Task AnAcknowledgementSplitAcrossReads_ShowsOkayOnceItsLineEnds()
+    {
+        var screen = AScreenOnAClientThatFollowsItsRequests();
+        screen.Lower();
+        await ConnectsAndSendsTheQueuedCommand();
+
+        Replies(LowerReply[..9]);
+        Assert.Equal(CommunicationState.Unknown, screen.CommunicationState);
+        Replies(LowerReply[9..]);
+
+        Assert.Equal(CommunicationState.Okay, screen.CommunicationState);
+    }
+
+    [Fact]
+    public async Task AnAcknowledgementInTime_RecordsNoMissedReply()
+    {
+        var screen = AScreenOnAClientThatFollowsItsRequests();
+        for (var i = 0; i < DeviceBase.MaxSilentPolls; i++)
+        {
+            screen.Lower();
+            await ConnectsAndSendsTheQueuedCommand();
+            Replies(LowerReply);
+            await DisconnectsAfterTheMove();
+            await TheReplyTimesOut();
+        }
+
+        Assert.Equal(CommunicationState.Okay, screen.CommunicationState);
+        Assert.Empty(screen.GetOngoingIssues());
     }
 
     [Fact]

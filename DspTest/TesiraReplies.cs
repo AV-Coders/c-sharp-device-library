@@ -24,5 +24,7 @@ public static class TesiraReplies
 
     public const string AlreadySubscribed = "-ERR ALREADY_SUBSCRIBED";
 
+    public const string LevelOutOfRange = "-ERR INVALID_PARAMETER Value out of range: attr:level min:-15 max:-7 val:-5.76";
+
     public const string Ok = "+OK";
 }
