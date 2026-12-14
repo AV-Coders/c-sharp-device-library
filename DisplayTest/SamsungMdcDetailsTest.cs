@@ -15,8 +15,8 @@ public abstract class SamsungPollBench
     protected const string NotReadYet = "Not read yet: read while the display is off";
     protected const string DecidingReadNotReadYet = "Not read yet";
     protected static readonly string[] DecidingLabels = ["Panel Type", "Model Code", "TV Tuner"];
-    protected static readonly byte[] CapturedPowerOffReply = [0xAA, 0xFF, 0x00, 0x03, 0x41, 0x11, 0x00, 0x54];
-    protected static readonly byte[] PowerOnReply = [0xAA, 0xFF, 0x00, 0x03, 0x41, 0x11, 0x01, 0x55];
+    internal static readonly byte[] CapturedPowerOffReply = [0xAA, 0xFF, 0x00, 0x03, 0x41, 0x11, 0x00, 0x54];
+    internal static readonly byte[] PowerOnReply = [0xAA, 0xFF, 0x00, 0x03, 0x41, 0x11, 0x01, 0x55];
     protected static readonly byte[] PowerPoll = [0xAA, 0x11, 0x00, 0x00, 0x11];
     protected static readonly byte[] InputPoll = [0xAA, 0x14, 0x00, 0x00, 0x14];
     protected static readonly byte[] VolumePoll = [0xAA, 0x12, 0x00, 0x00, 0x12];

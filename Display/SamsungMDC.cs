@@ -74,6 +74,7 @@ public class SamsungMdc : Display, ISetTopBox
     private const string DecidingReadNotReadYet = "Not read yet";
     private const byte TvTunerSupported = 0x00;
     private static readonly TimeSpan CommandSpacing = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan CommandReplyWindow = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ChannelDigitSpacing = TimeSpan.FromMilliseconds(250);
 
     private readonly byte[] _pollPowerCommand;
@@ -194,6 +195,7 @@ public class SamsungMdc : Display, ISetTopBox
     private readonly SentCommandTracker<MdcRead> _sent;
     private readonly SentCommandTracker<MdcCommand> _commands;
     private bool _volumePollPending;
+    private volatile bool _poweringOn;
     private bool _errorStatusUnsupported;
     private bool _panelOnTimeUnsupported;
     private volatile bool _tvTuner;
@@ -211,7 +213,7 @@ public class SamsungMdc : Display, ISetTopBox
         _displayId = displayId;
         CommunicationClient.ResponseByteHandlers += HandleResponse;
         _sent = new SentCommandTracker<MdcRead>(CommandSpacing, TimeProvider);
-        _commands = new SentCommandTracker<MdcCommand>(CommandSpacing, TimeProvider);
+        _commands = new SentCommandTracker<MdcCommand>(CommandReplyWindow, TimeProvider);
         _muteDictionary = new Dictionary<MuteState, byte>
         {
             { MuteState.On, 0x01 },
@@ -415,7 +417,12 @@ public class SamsungMdc : Display, ISetTopBox
         SendTracked(new MdcCommand(PowerControlCommand, new ControlCommand(PowerAction)), commandWithChecksum);
     }
 
-    protected override void DoPowerOn() => PowerCommand(0x01);
+    protected override void DoPowerOn()
+    {
+        if (PowerState != PowerState.On)
+            _poweringOn = true;
+        PowerCommand(0x01);
+    }
 
     protected override void DoPowerOff() => PowerCommand(0x00);
     
@@ -488,9 +495,17 @@ public class SamsungMdc : Display, ISetTopBox
                 return;
             }
 
-            ProcessAcceptance(response[CommandIndex]);
+            byte command = response[CommandIndex];
+            ProcessAcceptance(command);
 
-            switch (response[CommandIndex])
+            if (command is PowerControlCommand or InputControlCommand && _commands.IsAwaitingReply(tracked => tracked.Command == command))
+            {
+                LogDebug("Ignored the state in {Response}: a newer 0x{Command:X2} command is still waiting for its reply",
+                    Convert.ToHexString(response), command);
+                return;
+            }
+
+            switch (command)
             {
                 case PowerControlCommand:
                     PowerState = response[6] switch
@@ -558,6 +573,8 @@ public class SamsungMdc : Display, ISetTopBox
     private void ProcessAcceptance(byte command)
     {
         var sent = _commands.TakeReply(tracked => tracked.Command == command);
+        if (sent != null && !IsPowerSet(sent.Command) && !_commands.IsAwaitingReply(IsPowerSet))
+            _poweringOn = false;
         if (sent?.Command.Control is not { } control)
         {
             CommunicationState = CommunicationState.Okay;
@@ -576,6 +593,8 @@ public class SamsungMdc : Display, ISetTopBox
             LogDebug("Ignored a reply that no read of ours is waiting for: {Response}", Convert.ToHexString(response));
             return;
         }
+        if (!_commands.IsAwaitingReply(IsPowerSet))
+            _poweringOn = false;
 
         using (Trigger.Resume(sent.TriggerId))
         {
@@ -645,6 +664,11 @@ public class SamsungMdc : Display, ISetTopBox
         }
         if (sent.Command.Control is { } control)
         {
+            if (command == InputControlCommand && (PowerState != PowerState.On || _poweringOn))
+            {
+                IgnoreInputNakWhileWaking(sent.TriggerId, control, raw);
+                return;
+            }
             using (Trigger.Resume(sent.TriggerId))
             using (PushProperties())
                 ReportCommandRejected(sent.TriggerId, control, raw);
@@ -654,6 +678,17 @@ public class SamsungMdc : Display, ISetTopBox
             VolumePollAnswered();
         ReportReadRejected(sent.TriggerId, $"0x{command:X2}", raw);
     }
+
+    private void IgnoreInputNakWhileWaking(string? triggerId, ControlCommand control, string raw)
+    {
+        CommunicationState = CommunicationState.Okay;
+        using (Trigger.Resume(triggerId))
+        using (PushProperties())
+            LogDebug("Ignored the input NAK {Response}: power is {PowerState}, powering on is {PoweringOn}", raw, PowerState, _poweringOn);
+        Audit.RecordOutcome(triggerId, AuditOutcomeKind.Rejected, Name, $"{control} answered {raw}");
+    }
+
+    private static bool IsPowerSet(MdcCommand command) => command is { Command: PowerControlCommand, Control: not null };
 
     private void VolumePollAnswered()
     {
@@ -853,6 +888,7 @@ public class SamsungMdc : Display, ISetTopBox
     {
         _sent.Clear();
         _commands.Clear();
+        _volumePollPending = false;
         if (connectionState != ConnectionState.Connected)
             return;
         lock (_readsLock)

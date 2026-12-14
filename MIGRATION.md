@@ -1,3 +1,27 @@
+# Migrating to the release where SamsungMdc waits 10 s for a reply
+
+`SamsungMdc` now handles late replies, an input set the display rejects while it wakes, and a
+volume poll lost in a drop differently. The details are under Rejected commands in the
+`AVCoders.Display` README.
+
+- A control command now waits 10 s for its reply, up from 1 s. The power, input, volume and mute
+  polls are tracked with the control commands, so they share the 10 s window. A poll the display
+  doesn't answer stays waiting for 10 s, and within that time a reply with its command byte goes
+  to the poll before a later set. Reads still wait 1 s. Before, an ACK more than 1 s late
+  matched nothing, so it left that command's `rejected-command:<command>` issue open.
+- A power or input ACK that arrives while a newer command or poll of ours with the same command
+  byte is still waiting no longer updates the state. Before, a late echo of an older set could
+  raise `power-state` or `input` and send the desired state again. Volume and mute ACKs update
+  the state as before.
+- A NAK to an input control command while `PowerState` isn't On, or while the display is
+  powering on, no longer raises `rejected-command:input`. It sets communication to `Okay`, is
+  logged at Debug, and its audit entry still gets `Rejected`. Powering on starts with a Power On
+  sent while `PowerState` isn't On. It ends at the first ACK to a poll, a read or a control
+  command other than power that arrives with no Power On or Power Off still waiting for its
+  reply.
+- A connection change clears a volume poll still waiting, so a poll lost in a drop no longer
+  raises `unanswered-volume` at the next poll.
+
 # Migrating to the release where ScreenTechnicsConnect reads the module's replies
 
 The Screen Technics IP Connect protocol document (§14, §16) says to connect, send the command
